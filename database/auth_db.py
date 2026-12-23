@@ -84,45 +84,44 @@ def login_user(username, password):
         cursor.close()
         conn.close()
 
-def add_employee(company_id, name, phone, role, username=None, password=None):
-    # a Store Keeper has no login, so username and password stay empty
-    hashed = None
+FIELDS = ["name", "phone", "email", "gender", "date_of_birth", "address", "city",
+          "emergency_contact", "joining_date", "salary", "role", "username"]
 
-    if role != "Store Keeper":
-        if _fetch_one("SELECT user_id FROM users WHERE username=%s", (username,)):
-            return False
-        hashed = hash_password(password)
 
-    query = """INSERT INTO users(company_id, name, phone, role, username, password)
-               VALUES (%s,%s,%s,%s,%s,%s)"""
-    return _execute_commit(query, (company_id, name, phone, role, username, hashed))
+def username_taken(username, user_id=0):
+    query = "SELECT user_id FROM users WHERE username=%s AND user_id<>%s"
+    return _fetch_one(query, (username, user_id)) is not None
 
 
 def get_employees(company_id):
-    query = """SELECT user_id, name, phone, role, username, created_date FROM users
-               WHERE company_id=%s AND role <> 'Admin'"""
+    query = f"""SELECT user_id, {", ".join(FIELDS)} FROM users
+                WHERE company_id=%s AND role <> 'Admin'"""
     return _fetch_all(query, (company_id,))
 
-def update_employee(company_id, user_id, name, phone, role, username, password):
-    hashed = None
 
-    if role == "Store Keeper":
-        username = None                  # no login
-    else:
-        taken = _fetch_one("SELECT user_id FROM users WHERE username=%s AND user_id<>%s",
-                           (username, user_id))
-        if taken:
-            return False
-        if password:
-            hashed = hash_password(password)
+def add_employee(company_id, data, password):
+    if data["username"] and username_taken(data["username"]):
+        return False
 
-    # an empty new password keeps the old one
-    query = """UPDATE users SET name=%s, phone=%s, role=%s, username=%s,
-                      password=IF(%s='Store Keeper', NULL, COALESCE(%s, password))
-               WHERE user_id=%s AND company_id=%s AND role <> 'Admin'"""
-    return _execute_commit(query, (name, phone, role, username,
-                                   role, hashed, user_id, company_id))
+    values = dict(data, company_id=company_id,
+                  password=hash_password(password) if data["username"] else None)
+    columns = FIELDS + ["company_id", "password"]
+    places = ", ".join(f"%({c})s" for c in columns)
+    query = f"INSERT INTO users({', '.join(columns)}) VALUES ({places})"
+    return _execute_commit(query, values)
 
+
+def update_employee(company_id, user_id, data, password):
+    if data["username"] and username_taken(data["username"], user_id):
+        return False
+
+    values = dict(data, company_id=company_id, user_id=user_id,
+                  password=hash_password(password) if password else None)
+    changes = ", ".join(f"{c}=%({c})s" for c in FIELDS)
+    query = f"""UPDATE users SET {changes},
+                password=IF(%(role)s='Store Keeper', NULL, COALESCE(%(password)s, password))
+                WHERE user_id=%(user_id)s AND company_id=%(company_id)s AND role <> 'Admin'"""
+    return _execute_commit(query, values)
 
 def delete_employee(company_id, user_id):
     query = "DELETE FROM users WHERE user_id=%s AND company_id=%s AND role <> 'Admin'"

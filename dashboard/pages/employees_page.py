@@ -1,6 +1,7 @@
 import streamlit as st
 from database.auth_db import add_employee, get_employees, update_employee, delete_employee
 from utils.notifications import set_timed_success, show_timed_success
+from datetime import date
 
 ROLES = ["Manager", "Sales Person", "Purchase Person", "Store Keeper"]
 
@@ -37,7 +38,7 @@ def employees_page(company_id):
     
     widths = [3, 2, 2, 1, 1, 1]
     header = st.columns(widths)
-    
+
     for column, title in zip(header, ["Name", "Phone", "Role", "View", "Edit", "Delete"]):
         column.markdown(f"**{title}**")
 
@@ -56,68 +57,73 @@ def employees_page(company_id):
             delete_popup(company_id, e)
 
 
-@st.dialog("Add Employee")
+@st.dialog("Add Employee", width="large")
 def add_popup(company_id):
-    role = st.selectbox("Role", ROLES, key="new_role")
-    name = st.text_input("Name").strip()
-    phone = st.text_input("Phone").strip()
-
-    username, password = None, None
-    if role != "Store Keeper":
-        username = st.text_input("Username").strip()
-        password = st.text_input("Password", type="password")
-
-    if st.button("Save", type="primary"):
-        if not name or not phone:
-            st.warning("Enter name and phone.")
-        elif role != "Store Keeper" and (not username or not password):
-            st.warning("Enter username and password.")
-        elif add_employee(company_id, name, phone, role, username, password):
-            set_timed_success(st, "employee", f"{name} added.")
-        else:
-            st.error("Could not add. The username may already exist.")
-
-@st.dialog("Employee Details")
-def view_popup(e):
-    st.write(f"**Name:** {e['name'] or '-'}")
-    st.write(f"**Phone:** {e['phone'] or '-'}")
-    st.write(f"**Role:** {e['role']}")
-    st.write(f"**Username:** {e['username'] or 'No login'}")
-    st.write(f"**Joined:** {e['created_date']:%d %b %Y}")
+    employee_form(company_id, {})
 
 
-@st.dialog("Edit Employee")
+@st.dialog("Edit Employee", width="large")
 def edit_popup(company_id, e):
-    key = e["user_id"]
-    current = ROLES.index(e["role"]) if e["role"] in ROLES else 0
+    employee_form(company_id, e)
 
-    role = st.selectbox("Role", ROLES, index=current, key=f"role_{key}")
-    name = st.text_input("Name", e["name"] or "", key=f"name_{key}").strip()
-    phone = st.text_input("Phone", e["phone"] or "", key=f"phone_{key}").strip()
+
+def employee_form(company_id, e):
+    key = e.get("user_id", "new")     # empty e means a new employee
+    old = lambda field: e.get(field) or ""
+
+    st.markdown("**Personal details**")
+    c1, c2 = st.columns(2)
+    name = c1.text_input("Full Name *", old("name"), key=f"name_{key}").strip()
+    genders = ["", "Male", "Female", "Other"]
+    gender = c2.selectbox("Gender", genders, index=genders.index(old("gender")), key=f"gender_{key}")
+    dob = c1.date_input("Date of Birth", e.get("date_of_birth"), min_value=date(1950, 1, 1),
+                        max_value=date.today(), key=f"dob_{key}")
+
+    st.markdown("**Contact details**")
+    c1, c2 = st.columns(2)
+    phone = c1.text_input("Phone *", old("phone"), max_chars=10, key=f"phone_{key}").strip()
+    emergency = c2.text_input("Emergency Contact", old("emergency_contact"), max_chars=10, key=f"em_{key}").strip()
+    email = c1.text_input("Email", old("email"), key=f"email_{key}").strip()
+    city = c2.text_input("City", old("city"), key=f"city_{key}").strip()
+    address = st.text_area("Address", old("address"), max_chars=255, key=f"address_{key}").strip()
+
+    st.markdown("**Job details**")
+    c1, c2, c3 = st.columns(3)
+    index = ROLES.index(e["role"]) if e.get("role") in ROLES else 0
+    role = c1.selectbox("Role *", ROLES, index=index, key=f"role_{key}")
+    joined = c2.date_input("Joining Date", e.get("joining_date") or date.today(), key=f"join_{key}")
+    salary = c3.number_input("Monthly Salary (₹)", min_value=0.0, step=500.0,
+                             value=float(e.get("salary") or 0), key=f"salary_{key}")
 
     username, password = None, ""
     if role != "Store Keeper":
-        username = st.text_input("Username", e["username"] or "", key=f"user_{key}").strip()
-        password = st.text_input("New password (empty = keep old)", type="password", key=f"pass_{key}")
+        st.markdown("**Login details**")
+        c1, c2 = st.columns(2)
+        username = c1.text_input("Username *", old("username"), key=f"user_{key}").strip()
+        password = c2.text_input("Password (when editing, empty keeps old)",
+                                 type="password", key=f"pass_{key}")
 
-    if st.button("Save Changes", type="primary"):
-        if not name or not phone:
-            st.warning("Enter name and phone.")
+    if st.button("Save", type="primary", key=f"save_{key}"):
+        if not name:
+            st.warning("Enter the name.")
+        elif not (phone.isdigit() and len(phone) == 10):
+            st.warning("Phone must be 10 digits.")
         elif role != "Store Keeper" and not username:
             st.warning("Enter a username.")
-        elif role != "Store Keeper" and not e["username"] and not password:
-            st.warning("Set a password for this new login.")
-        elif update_employee(company_id, key, name, phone, role, username, password):
-            set_timed_success(st, "employee", "Employee updated.")
+        elif role != "Store Keeper" and not e.get("username") and not password:
+            st.warning("Enter a password.")
         else:
-            st.error("Could not update. The username may already exist.")
+            data = {"name": name, "phone": phone, "email": email, "gender": gender,
+                    "date_of_birth": dob, "address": address, "city": city,
+                    "emergency_contact": emergency, "joining_date": joined,
+                    "salary": salary, "role": role, "username": username}
 
-@st.dialog("Delete Employee")
-def delete_popup(company_id, e):
-    st.write(f"Delete **{e['name'] or e['username']}**? This cannot be undone.")
+            if e:
+                saved = update_employee(company_id, key, data, password)
+            else:
+                saved = add_employee(company_id, data, password)
 
-    if st.button("Yes, delete", type="primary"):
-        if delete_employee(company_id, e["user_id"]):
-            set_timed_success(st, "employee", "Employee deleted.")
-        else:
-            st.error("Could not delete.")
+            if saved:
+                set_timed_success(st, "employee", "Employee saved.")
+            else:
+                st.error("Could not save. The username may already exist.")
