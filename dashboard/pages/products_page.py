@@ -1,6 +1,5 @@
 import streamlit as st
-from database.products_db import (add_product, delete_product, get_products, update_product,
-                                  product_is_used)
+from database.products_db import (add_product, delete_product, get_products, update_product, product_is_used)
 from utils.notifications import set_timed_success, show_timed_success
 
 
