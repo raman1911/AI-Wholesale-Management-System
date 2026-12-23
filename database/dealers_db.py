@@ -40,3 +40,7 @@ def update_dealer(dealer_id, company_id, dealer_name, contact_person, phone, ema
 def delete_dealer(dealer_id, company_id):
     query = """ DELETE FROM dealers WHERE dealer_id=%s AND company_id=%s"""
     return _execute_commit(query, (dealer_id, company_id))
+
+def dealer_has_purchases(company_id, dealer_id):
+    query = "SELECT purchase_id FROM purchases WHERE company_id=%s AND dealer_id=%s LIMIT 1"
+    return _fetch_one(query, (company_id, dealer_id)) is not None

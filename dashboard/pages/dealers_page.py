@@ -1,178 +1,117 @@
 import streamlit as st
-from database.dealers_db import (add_dealer, delete_dealer, get_dealers, update_dealer)
+from database.dealers_db import (add_dealer, delete_dealer, get_dealers, update_dealer,
+                                 dealer_has_purchases)
 from utils.notifications import set_timed_success, show_timed_success
 
-def dealers_page(comapny_id):
-    st.title("🤝 Dealers Management")
 
-    user = st.session_state.get("user")
-    resolved_company_id = comapny_id if comapny_id is not None else (user.get("company_id") if user else None)
+def dealers_page(company_id):
+    can_edit = st.session_state.user["role"] in ["Admin", "Manager"]
 
-    if not resolved_company_id:
-        st.warning("Company context is missing. Please login again.")
-        return
+    left, right = st.columns([4, 1])
+    left.title("🤝 Dealers")
+    if can_edit and right.button("➕ Add Dealer", type="primary"):
+        add_popup(company_id)
 
-    company_id = resolved_company_id
     show_timed_success(st, "dealer")
     dealers = get_dealers(company_id)
 
-    tab1, tab2, tab3, tab4 = st.tabs(
-        ["Add Dealer", "View Dealers", "Update Dealer", "Delete Dealer"]
-    )
+    # search and filter
+    col1, col2 = st.columns([3, 1])
+    search = col1.text_input("🔍 Search name or phone").strip().lower()
+    cities = sorted({d["city"] for d in dealers if d["city"]})
+    city = col2.selectbox("City", ["All"] + cities)
 
-    with tab1:
-        if st.session_state.pop("reset_dealer_form", False):
-            st.session_state.dealer_name_field = ""
-            st.session_state.dealer_contact_person_field = ""
-            st.session_state.dealer_phone_field = ""
-            st.session_state.dealer_email_field = ""
-            st.session_state.dealer_gst_number_field = ""
-            st.session_state.dealer_address_field = ""
-            st.session_state.dealer_city_field = ""
-            st.session_state.dealer_state_field = ""
+    shown = [d for d in dealers
+             if search in f"{d['dealer_name']} {d['phone'] or ''}".lower()
+             and city in ("All", d["city"])]
 
-        with st.form("add_dealer_form"):
-            dealer_name = st.text_input("Dealer Name", key="dealer_name_field")
-            contact_person = st.text_input("Contact Person", key="dealer_contact_person_field")
-            phone = st.text_input("Phone", key="dealer_phone_field")
-            email = st.text_input("Email", key="dealer_email_field")
-            gst_number = st.text_input("GST Number", key="dealer_gst_number_field")
-            address = st.text_area("Address", key="dealer_address_field")
-            city = st.text_input("City", key="dealer_city_field")
-            state = st.text_input("State", key="dealer_state_field")
-            submitted = st.form_submit_button("Add Dealer")
+    if not shown:
+        st.info("No dealers found.")
+        return
 
-        if submitted:
-            if not dealer_name.strip():
-                st.warning("Dealer Name is required.")
-            else:
-                dealer_id = add_dealer(
-                    company_id,
-                    dealer_name.strip(),
-                    contact_person.strip(),
-                    phone.strip(),
-                    email.strip(),
-                    gst_number.strip(),
-                    address.strip(),
-                    city.strip(),
-                    state.strip(),
-                )
-                if dealer_id:
-                    st.session_state.reset_dealer_form = True
-                    set_timed_success(st, "dealer", "Dealer added successfully.")
+    widths = [3, 2, 2, 2, 1, 1, 1]
+    titles = ["Dealer", "Contact", "Phone", "City", "View", "Edit", "Delete"]
+    if not can_edit:
+        widths, titles = widths[:5], titles[:5]
 
-                else:
-                    st.error("Dealer already exists or unable to add dealer.")
+    for column, title in zip(st.columns(widths), titles):
+        column.markdown(f"**{title}**")
 
-    with tab2:
-        view_query = st.text_input("Search dealers by name, contact person, or email", key="view_dealer_search")
-        filtered_dealers = get_dealers(company_id, search=view_query) if view_query else dealers
+    for d in shown:
+        row = st.columns(widths)
+        row[0].write(d["dealer_name"])
+        row[1].write(d["contact_person"] or "-")
+        row[2].write(d["phone"] or "-")
+        row[3].write(d["city"] or "-")
 
-        if filtered_dealers:
-            display_dealers = [{
-                "S.No.": i,
-                "Dealer Name": d["dealer_name"],
-                "Contact Person": d.get("contact_person", ""),
-                "Phone": d.get("phone", ""),
-                "Email": d.get("email", ""),
-                "GST Number": d.get("gst_number", ""),
-                "Address": d.get("address", ""),
-                "City": d.get("city", ""),
-                "State": d.get("state", "")
-            } for i, d in enumerate(filtered_dealers, start=1)]
+        key = d["dealer_id"]
+        if row[4].button("👁️", key=f"view_{key}"):
+            view_popup(d)
+        if can_edit:
+            if row[5].button("✏️", key=f"edit_{key}"):
+                edit_popup(company_id, d)
+            if row[6].button("🗑️", key=f"delete_{key}"):
+                delete_popup(company_id, d)
 
-            st.dataframe(display_dealers, use_container_width=True, hide_index=True)
+
+@st.dialog("Add Dealer", width="large")
+def add_popup(company_id):
+    dealer_form(company_id, {})
+
+
+@st.dialog("Edit Dealer", width="large")
+def edit_popup(company_id, d):
+    dealer_form(company_id, d)
+
+
+def dealer_form(company_id, d):
+    key = d.get("dealer_id", "new")     # empty d means a new dealer
+    old = lambda field: d.get(field) or ""
+
+    c1, c2 = st.columns(2)
+    name = c1.text_input("Dealer Name *", old("dealer_name"), key=f"name_{key}").strip()
+    contact = c2.text_input("Contact Person", old("contact_person"), key=f"contact_{key}").strip()
+    phone = c1.text_input("Phone *", old("phone"), max_chars=10, key=f"phone_{key}").strip()
+    email = c2.text_input("Email", old("email"), key=f"email_{key}").strip()
+    gst = c1.text_input("GST Number", old("gst_number"), max_chars=15, key=f"gst_{key}").strip()
+    city = c2.text_input("City", old("city"), key=f"city_{key}").strip()
+    state = c1.text_input("State", old("state"), key=f"state_{key}").strip()
+    address = st.text_area("Address", old("address"), key=f"address_{key}").strip()
+
+    if st.button("Save", type="primary", key=f"save_{key}"):
+        if not name:
+            st.warning("Enter the dealer name.")
+        elif not (phone.isdigit() and len(phone) == 10):
+            st.warning("Phone must be 10 digits.")
         else:
-            st.info("No dealers found for your search.")
+            values = (name, contact, phone, email, gst, address, city, state)
 
-    with tab3:
-        if not dealers:
-            st.info("No dealers available yet. Add a dealer first.")
-
-        else:
-            if st.session_state.pop("reset_dealer_update_form", False):
-                reset_dealer_id = st.session_state.pop("reset_dealer_update_id", None)
-                if reset_dealer_id is not None:
-                    for field in ("name", "contact_person", "phone", "email", "gst_number", "address", "city", "state"):
-                        st.session_state.pop(f"update_dealer_{reset_dealer_id}_{field}", None)
-                st.session_state.update_dealer_selection = ""
-
-            dealer_choices = {f"{d['dealer_id']} - {d['dealer_name']}": d for d in dealers}
-            selected_key = st.selectbox(
-                "Select dealer to update",
-                [""] + list(dealer_choices.keys()),
-                format_func=lambda value: value or "Select a dealer",
-                key="update_dealer_selection",
-            )
-            if selected_key:
-                selected_dealer = dealer_choices[selected_key]
-                dealer_id = selected_dealer["dealer_id"]
-
-                with st.form("update_dealer_form"):
-                    dealer_name = st.text_input("Dealer Name", value=selected_dealer["dealer_name"], key=f"update_dealer_{dealer_id}_name")
-                    contact_person = st.text_input("Contact Person", value=selected_dealer.get("contact_person", ""), key=f"update_dealer_{dealer_id}_contact_person")
-                    phone = st.text_input("Phone", value=selected_dealer.get("phone", ""), key=f"update_dealer_{dealer_id}_phone")
-                    email = st.text_input("Email", value=selected_dealer.get("email", ""), key=f"update_dealer_{dealer_id}_email")
-                    gst_number = st.text_input("GST Number", value=selected_dealer.get("gst_number", ""), key=f"update_dealer_{dealer_id}_gst_number")
-                    address = st.text_area("Address", value=selected_dealer.get("address", ""), key=f"update_dealer_{dealer_id}_address")
-                    city = st.text_input("City", value=selected_dealer.get("city", ""), key=f"update_dealer_{dealer_id}_city")
-                    state = st.text_input("State", value=selected_dealer.get("state", ""), key=f"update_dealer_{dealer_id}_state")
-                    submitted = st.form_submit_button("Update Dealer")
-
-                if submitted:
-                    updated = update_dealer(
-                        dealer_id,
-                        company_id,
-                        dealer_name.strip(),
-                        contact_person.strip(),
-                        phone.strip(),
-                        email.strip(),
-                        gst_number.strip(),
-                        address.strip(),
-                        city.strip(),
-                        state.strip(),
-                    )
-                    if updated:
-                        st.session_state.reset_dealer_update_form = True
-                        st.session_state.reset_dealer_update_id = dealer_id
-                        set_timed_success(st, "dealer", "Dealer updated successfully.")
-                    else:
-                        st.error("Unable to update dealer.")
+            if d:
+                saved = update_dealer(key, company_id, *values)
             else:
-                st.info("Select a dealer to update.")
+                saved = add_dealer(company_id, *values)
 
-    with tab4:
-        if not dealers:
-            st.info("No dealers available yet. Add a dealer first.")
-        else:
-            if st.session_state.pop("reset_dealer_delete_form", False):
-                st.session_state.delete_dealer_search = ""
-                st.session_state.delete_dealer_selection = ""
-
-            delete_query = st.text_input("Search dealer to delete", key="delete_dealer_search")
-            delete_candidates = [
-                d
-                for d in dealers
-                if not delete_query
-                or delete_query.lower() in d["dealer_name"].lower()
-                or delete_query.lower() in (d.get("email") or "").lower()
-                or delete_query.lower() in (d.get("contact_person") or "").lower()
-            ]
-
-            delete_options = {f"{d['dealer_id']} - {d['dealer_name']}": d for d in delete_candidates}
-            if delete_options:
-                selected_key = st.selectbox(
-                    "Choose dealer",
-                    [""] + list(delete_options.keys()),
-                    format_func=lambda value: value or "Select a dealer",
-                    key="delete_dealer_selection",
-                )
-                if selected_key and st.button("Delete Dealer"):
-                    deleted = delete_dealer(delete_options[selected_key]["dealer_id"], company_id)
-                    if deleted:
-                        st.session_state.reset_dealer_delete_form = True
-                        set_timed_success(st, "dealer", "Dealer deleted successfully.")
-                    else:
-                        st.error("Unable to delete dealer.")
+            if saved:
+                set_timed_success(st, "dealer", "Dealer saved.")
             else:
-                st.info("No dealers found for your search.")    
+                st.error("Could not save. This dealer may already exist.")
+
+
+@st.dialog("Dealer Details")
+def view_popup(d):
+    for field, value in d.items():
+        if field != "dealer_id":
+            st.write(f"**{field.replace('_', ' ').title()}:** {value or '-'}")
+
+
+@st.dialog("Delete Dealer")
+def delete_popup(company_id, d):
+    st.write(f"Delete **{d['dealer_name']}**? This cannot be undone.")
+
+    if st.button("Yes, delete", type="primary"):
+        if dealer_has_purchases(company_id, d["dealer_id"]):
+            st.error("You have purchases from this dealer, so it can't be deleted.")
+        elif delete_dealer(d["dealer_id"], company_id):
+            set_timed_success(st, "dealer", "Dealer deleted.")
+        else:
+            st.error("Could not delete.")

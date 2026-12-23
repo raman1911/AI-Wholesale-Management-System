@@ -16,13 +16,6 @@ def employees_page(company_id):
     show_timed_success(st, "employee")
     employees = get_employees(company_id)
 
-    # three summary cards
-    offline = len([e for e in employees if e["role"] == "Store Keeper"])
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Total", len(employees), border=True)
-    col2.metric("With login", len(employees) - offline, border=True)
-    col3.metric("Offline", offline, border=True)
-
     # search and filter
     col1, col2 = st.columns([3, 1])
     search = col1.text_input("🔍 Search name or phone").strip().lower()
@@ -127,3 +120,19 @@ def employee_form(company_id, e):
                 set_timed_success(st, "employee", "Employee saved.")
             else:
                 st.error("Could not save. The username may already exist.")
+
+@st.dialog("Employee Details")
+def view_popup(e):
+    for field, value in e.items():
+        if field != "user_id":
+            st.write(f"**{field.replace('_', ' ').title()}:** {value or '-'}")
+
+@st.dialog("Delete Employee")
+def delete_popup(company_id, e):
+    st.write(f"Delete **{e['name'] or e['username']}**? This cannot be undone.")
+
+    if st.button("Yes, delete", type="primary"):
+        if delete_employee(company_id, e["user_id"]):
+            set_timed_success(st, "employee", "Employee deleted.")
+        else:
+            st.error("Could not delete.")

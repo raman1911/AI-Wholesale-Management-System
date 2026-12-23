@@ -1,217 +1,148 @@
 import streamlit as st
-from database.products_db import (add_product, delete_product, get_products, update_product, get_low_stock_products)
+from database.products_db import (add_product, delete_product, get_products, update_product,
+                                  product_is_used)
 from utils.notifications import set_timed_success, show_timed_success
 
-def products_page(comapany_id):
-    st.title("📦Product Management")
 
-    user = st.session_state.get("user")
-    resolved_company_id = comapany_id if comapany_id is not None else (user.get("company_id") if user else None)
+def products_page(company_id):
+    can_edit = st.session_state.user["role"] in ["Admin", "Manager"]
 
-    if not resolved_company_id:
-        st.warning("Company context is missing. Please login again.")
-        return
+    left, right = st.columns([4, 1])
+    left.title("📦 Products")
+    if can_edit and right.button("➕ Add Product", type="primary"):
+        add_popup(company_id)
 
-    company_id = resolved_company_id
     show_timed_success(st, "product")
-    low_stock = get_low_stock_products(company_id)
-
-    if low_stock:
-        st.warning(f"⚠️ {len(low_stock)} products are low in stock")
-
     products = get_products(company_id)
 
-    tab1, tab2, tab3, tab4 = st.tabs(
-        ["Add Product", "View Products", "Update Product", "Delete Product"]
-    )
+    # alerts
+    out_of_stock = [p["product_name"] for p in products if p["stock_quantity"] <= 0]
+    low_stock = [p["product_name"] for p in products
+                 if 0 < p["stock_quantity"] <= p["minimum_stock"]]
+    show_alert("🔴 Out of stock", out_of_stock)
+    show_alert("🟡 Low stock", low_stock)
 
-    with tab1:
-        if st.session_state.pop("reset_product_form", False):
-            st.session_state.product_name_field = ""
-            st.session_state.product_category_field = ""
-            st.session_state.product_brand_field = ""
-            st.session_state.product_unit_field = ""
-            st.session_state.product_purchase_price_field = 0.0
-            st.session_state.product_selling_price_field = 0.0
-            st.session_state.product_stock_quantity_field = 0
-            st.session_state.product_minimum_stock_field = 0
-            st.session_state.product_description_field = ""
+    # search and filter
+    col1, col2 = st.columns([3, 1])
+    search = col1.text_input("🔍 Search name or brand").strip().lower()
+    categories = sorted({p["category"] for p in products if p["category"]})
+    category = col2.selectbox("Category", ["All"] + categories)
 
-        with st.form("add_product_form"):
-            product_name = st.text_input("Product Name", key="product_name_field")
-            category = st.text_input("Category", key="product_category_field")
-            brand = st.text_input("Brand", key="product_brand_field")
-            unit = st.text_input("Unit", key="product_unit_field")
-            purchase_price = st.number_input("Purchase Price", min_value=0.0, step=0.01, format="%.2f", key="product_purchase_price_field")
-            selling_price = st.number_input("Selling Price", min_value=0.0, step=0.01, format="%.2f", key="product_selling_price_field")
-            stock_quantity = st.number_input("Stock Quantity", min_value=0, step=1, value=0, key="product_stock_quantity_field")
-            minimum_stock = st.number_input("Minimum Stock", min_value=0, step=1, value=0, key="product_minimum_stock_field")
-            description = st.text_area("Description", key="product_description_field")
-            submitted = st.form_submit_button("Add Product")
+    shown = [p for p in products
+             if search in f"{p['product_name']} {p['brand'] or ''}".lower()
+             and category in ("All", p["category"])]
 
-        if submitted:
-            if not product_name.strip():
-                st.warning("Product Name is required.")
-            else:
-                product_id = add_product(
-                    company_id,
-                    product_name.strip(),
-                    category.strip(),
-                    brand.strip(),
-                    unit.strip(),
-                    purchase_price,
-                    selling_price,
-                    stock_quantity,
-                    minimum_stock,
-                    description.strip(),
-                )
-                if product_id:
-                    st.session_state.reset_product_form = True
-                    set_timed_success(st, "product", "Product added successfully.")
-                else:
-                    st.error("Product already exists or unable to add product.")
+    if not shown:
+        st.info("No products found.")
+        return
 
-    with tab2:
-        view_query = st.text_input("Search products by name, category, or brand", key="view_product_search")
-        filtered_products = (get_products(company_id, search=view_query) 
-        if view_query 
-        else products)
+    widths = [3, 2, 2, 2, 1, 1, 1]
+    titles = ["Product", "Category", "Price (₹)", "Stock", "View", "Edit", "Delete"]
+    if not can_edit:
+        widths, titles = widths[:5], titles[:5]
 
-        if filtered_products:
-            display_products = [{
-                "S.No.": i,
-                "Product Name": p["product_name"],
-                "Category": p["category"],
-                "Brand": p["brand"],
-                "Unit": p["unit"],
-                "Purchase Price": p["purchase_price"],
-                "Selling Price": p["selling_price"],
-                "Stock Quantity": p["stock_quantity"],
-                "Minimum Stock": p["minimum_stock"],
-                "Description": p["description"]}
-            for i, p in enumerate(filtered_products, start=1)]
+    for column, title in zip(st.columns(widths), titles):
+        column.markdown(f"**{title}**")
 
-            st.dataframe(display_products, use_container_width=True, hide_index=True)
-        
+    for p in shown:
+        row = st.columns(widths)
+        row[0].write(p["product_name"])
+        row[1].write(p["category"] or "-")
+        row[2].write(f"{p['selling_price'] or 0:,.2f}")
+
+        if p["stock_quantity"] <= 0:
+            mark = "🔴"
+        elif p["stock_quantity"] <= p["minimum_stock"]:
+            mark = "🟡"
         else:
-            st.info("No products found for your search.")
+            mark = "🟢"
+        row[3].write(f"{mark} {p['stock_quantity']} {p['unit'] or ''}")
 
-    with tab3:
-        if not products:
-            st.info("No products available yet. Add a product first.")
+        key = p["product_id"]
+        if row[4].button("👁️", key=f"view_{key}"):
+            view_popup(p, can_edit)
+        if can_edit:
+            if row[5].button("✏️", key=f"edit_{key}"):
+                edit_popup(company_id, p)
+            if row[6].button("🗑️", key=f"delete_{key}"):
+                delete_popup(company_id, p)
 
+
+def show_alert(title, names):
+    if names:
+        word = "product" if len(names) == 1 else "products"
+        with st.expander(f"{title}: {len(names)} {word}"):
+            for name in names:
+                st.write(f"- {name}")
+
+
+@st.dialog("Add Product", width="large")
+def add_popup(company_id):
+    product_form(company_id, {})
+
+
+@st.dialog("Edit Product", width="large")
+def edit_popup(company_id, p):
+    product_form(company_id, p)
+
+
+def product_form(company_id, p):
+    key = p.get("product_id", "new")     # empty p means a new product
+    old = lambda field: p.get(field) or ""
+
+    c1, c2 = st.columns(2)
+    name = c1.text_input("Product Name *", old("product_name"), key=f"name_{key}").strip()
+    category = c2.text_input("Category", old("category"), key=f"category_{key}").strip()
+    brand = c1.text_input("Brand", old("brand"), key=f"brand_{key}").strip()
+    unit = c2.text_input("Unit (kg, pcs, box)", old("unit"), key=f"unit_{key}").strip()
+    purchase = c1.number_input("Purchase Price", min_value=0.0,
+                               value=float(p.get("purchase_price") or 0), key=f"buy_{key}")
+    selling = c2.number_input("Selling Price", min_value=0.0,
+                              value=float(p.get("selling_price") or 0), key=f"sell_{key}")
+    stock = c1.number_input("Stock Quantity", min_value=0,
+                            value=max(0, p.get("stock_quantity") or 0), key=f"stock_{key}")
+    minimum = c2.number_input("Minimum Stock", min_value=0,
+                              value=p.get("minimum_stock") or 0, key=f"min_{key}")
+    description = st.text_area("Description", old("description"), key=f"desc_{key}").strip()
+
+    if st.button("Save", type="primary", key=f"save_{key}"):
+        if not name:
+            st.warning("Enter the product name.")
+        elif selling <= 0:
+            st.warning("Selling price must be more than zero.")
         else:
-            if st.session_state.pop("reset_product_update_form", False):
-                reset_product_id = st.session_state.pop("reset_product_update_id", None)
-                if reset_product_id is not None:
-                    for field in ("name", "category", "brand", "unit", "purchase_price", "selling_price", "stock_quantity", "minimum_stock", "description"):
-                        st.session_state.pop(f"update_product_{reset_product_id}_{field}", None)
-                st.session_state.update_product_selection = ""
+            values = (name, category, brand, unit, purchase, selling, stock, minimum, description)
 
-            product_choices = {f"{p['product_id']} - {p['product_name']}": p for p in products}
-            selected_key = st.selectbox(
-                "Select product to update",
-                [""] + list(product_choices.keys()),
-                format_func=lambda value: value or "Select a product",
-                key="update_product_selection",
-            )
-            if selected_key:
-                selected_product = product_choices[selected_key]
-                product_id = selected_product["product_id"]
-
-                with st.form("update_product_form"):
-                    product_name = st.text_input("Product Name", value=selected_product["product_name"], key=f"update_product_{product_id}_name")
-                    category = st.text_input("Category", value=selected_product.get("category", ""), key=f"update_product_{product_id}_category")
-                    brand = st.text_input("Brand", value=selected_product.get("brand", ""), key=f"update_product_{product_id}_brand")
-                    unit = st.text_input("Unit", value=selected_product.get("unit", ""), key=f"update_product_{product_id}_unit")
-                    purchase_price = st.number_input(
-                        "Purchase Price",
-                        min_value=0.0,
-                        step=0.01,
-                        value=float(selected_product.get("purchase_price") or 0.0),
-                        format="%.2f",
-                        key=f"update_product_{product_id}_purchase_price",
-                    )
-                    selling_price = st.number_input(
-                        "Selling Price",
-                        min_value=0.0,
-                        step=0.01,
-                        value=float(selected_product.get("selling_price") or 0.0),
-                        format="%.2f",
-                        key=f"update_product_{product_id}_selling_price",
-                    )
-                    stock_quantity = st.number_input(
-                        "Stock Quantity",
-                        min_value=0,
-                        step=1,
-                        value=int(selected_product.get("stock_quantity") or 0),
-                        key=f"update_product_{product_id}_stock_quantity",
-                    )
-                    minimum_stock = st.number_input(
-                        "Minimum Stock",
-                        min_value=0,
-                        step=1,
-                        value=int(selected_product.get("minimum_stock") or 0),
-                        key=f"update_product_{product_id}_minimum_stock",
-                    )
-                    description = st.text_area("Description", value=selected_product.get("description", ""), key=f"update_product_{product_id}_description")
-                    submitted = st.form_submit_button("Update Product")
-
-                if submitted:
-                    updated = update_product(
-                        product_id,
-                        company_id,
-                        product_name.strip(),
-                        category.strip(),
-                        brand.strip(),
-                        unit.strip(),
-                        purchase_price,
-                        selling_price,
-                        stock_quantity,
-                        minimum_stock,
-                        description.strip(),
-                    )
-                    if updated:
-                        st.session_state.reset_product_update_form = True
-                        st.session_state.reset_product_update_id = product_id
-                        set_timed_success(st, "product", "Product updated successfully.")
-                    else:
-                        st.error("Unable to update product.")
+            if p:
+                saved = update_product(key, company_id, *values)
             else:
-                st.info("Select a product to update.")
+                saved = add_product(company_id, *values)
 
-    with tab4:
-        if not products:
-            st.info("No products available yet. Add a product first.")
+            if saved:
+                set_timed_success(st, "product", "Product saved.")
+            else:
+                st.error("Could not save. This product may already exist.")
+
+
+@st.dialog("Product Details")
+def view_popup(p, can_edit):
+    hidden = ["product_id", "company_id"]
+    if not can_edit:
+        hidden.append("purchase_price")
+
+    for field, value in p.items():
+        if field not in hidden:
+            st.write(f"**{field.replace('_', ' ').title()}:** {'-' if value is None else value}")
+
+
+@st.dialog("Delete Product")
+def delete_popup(company_id, p):
+    st.write(f"Delete **{p['product_name']}**? This cannot be undone.")
+
+    if st.button("Yes, delete", type="primary"):
+        if product_is_used(company_id, p["product_id"]):
+            st.error("This product has sales or purchases, so it can't be deleted.")
+        elif delete_product(p["product_id"], company_id):
+            set_timed_success(st, "product", "Product deleted.")
         else:
-            if st.session_state.pop("reset_product_delete_form", False):
-                st.session_state.delete_product_search = ""
-                st.session_state.delete_product_selection = ""
-
-            delete_query = st.text_input("Search product to delete", key="delete_product_search")
-            delete_candidates = [
-                p
-                for p in products
-                if not delete_query
-                or delete_query.lower() in p["product_name"].lower()
-                or delete_query.lower() in (p.get("category") or "").lower()
-                or delete_query.lower() in (p.get("brand") or "").lower()
-            ]
-
-            delete_options = {f"{p['product_id']} - {p['product_name']}": p for p in delete_candidates}
-            if delete_options:
-                selected_key = st.selectbox(
-                    "Choose product",
-                    [""] + list(delete_options.keys()),
-                    format_func=lambda value: value or "Select a product",
-                    key="delete_product_selection",
-                )
-                if selected_key and st.button("Delete Product"):
-                    deleted = delete_product(delete_options[selected_key]["product_id"], company_id)
-                    if deleted:
-                        st.session_state.reset_product_delete_form = True
-                        set_timed_success(st, "product", "Product deleted successfully.")
-                    else:
-                        st.error("Unable to delete product.")
-            else:
-                st.info("No products found for your search.")
+            st.error("Could not delete.")

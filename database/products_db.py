@@ -46,3 +46,10 @@ def get_low_stock_products(company_id):
     ORDER BY stock_quantity ASC"""
 
     return _fetch_all(query, (company_id,))
+
+def product_is_used(company_id, product_id):
+    query = """SELECT 1 AS used FROM sales WHERE company_id=%s AND product_id=%s
+               UNION ALL
+               SELECT 1 FROM purchases WHERE company_id=%s AND product_id=%s
+               LIMIT 1"""
+    return _fetch_one(query, (company_id, product_id, company_id, product_id)) is not None
