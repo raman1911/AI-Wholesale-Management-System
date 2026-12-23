@@ -5,38 +5,29 @@ from authentication.registration import registration_page
 from dashboard.dashboard import dashboard_page
 
 st.set_page_config(
-    page_title="AI Wholesale Management System",
+    page_title="Smart Wholesale Manager",
     page_icon="📦",
     layout="wide"
 )
 
-if "logged_in" not in st.session_state:
-    st.session_state.logged_in = False
+DEFAULT_STATE = {"logged_in": False, "user": None, "page": "login"}
+for key, value in DEFAULT_STATE.items():
+    st.session_state.setdefault(key, value)
 
-if "user" not in st.session_state:
-    st.session_state.user = None
-
-if "page" not in st.session_state:
-    st.session_state.page = "login"
-
-if st.session_state.logged_in:
+if st.session_state.logged_in and st.session_state.user:
     dashboard_page()
-
 else:
-    if st.session_state.page == "login":
-        login_page()
+    st.session_state.logged_in = False  
 
-        st.divider()
-        
-        if st.button("Create New Company"):
-            st.session_state.page = "registration"
-            st.rerun()
-
-    elif st.session_state.page == "registration":
+    if st.session_state.page == "registration":
         registration_page()
-
         st.divider()
-
         if st.button("Already have account? Login"):
             st.session_state.page = "login"
+            st.rerun()
+    else:  
+        login_page()
+        st.divider()
+        if st.button("Create New Company"):
+            st.session_state.page = "registration"
             st.rerun()

@@ -1,47 +1,95 @@
 import pandas as pd
 from sklearn.linear_model import LinearRegression
 from database.sales_db import get_sales_data_for_ml
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_absolute_error
 
-# Prepare Sales Data
-def prepare_sales_data(company_id):
-    data = get_sales_data_for_ml(company_id)
+def prepare_product_sales(company_id, product_id):
 
-    if not data:
+    df = get_sales_data_for_ml(company_id)
+    if df is None or df.empty:
         return None
 
-    df = pd.DataFrame(data)
-    df["sale_date"] = pd.to_datetime(df["sale_date"])
+    df = df[df["product_id"] == product_id].copy()
+    if len(df) < 5:
+        return None
+
+    df["sale_date"] = pd.to_datetime(df["sale_date"], errors="coerce")
+
+    df = df.dropna(subset=["sale_date"])
+    if len(df) < 5:
+        return None
+
     df["day"] = df["sale_date"].dt.day
     df["month"] = df["sale_date"].dt.month
     df["year"] = df["sale_date"].dt.year
+    df["day_of_week"] = df["sale_date"].dt.dayofweek
+    df["day_of_year"] = df["sale_date"].dt.dayofyear
 
     return df
 
-# Train Sales Prediction Model
-def train_sales_model(company_id):
-    df = prepare_sales_data(company_id)
+def train_sales_model(company_id, product_id):
 
-    if df is None or len(df) < 2:
+    df = prepare_product_sales(company_id, product_id)
+
+    if df is None:
         return None
 
-    X = df[["day", "month", "year", "quantity", "selling_price"]]
+    X = df[["day", "month", "year", "day_of_week", "day_of_year"]]
     y = df["total_amount"]
-    model = LinearRegression()
 
+    model = LinearRegression()
     model.fit(X, y)
 
     return model
 
-# Predict Future Sales
-def predict_sales(company_id, day, month, year, quantity, selling_price):
+def predict_sales(company_id, product_id, day, month, year, selling_price):
 
-    model = train_sales_model(company_id)
+    df = prepare_product_sales(company_id, product_id)
 
-    if model is None:
+    if df is None or len(df) < 5:
         return None
 
-    prediction_data = pd.DataFrame([{"day": day, "month": month, "year": year, "quantity": quantity, "selling_price": selling_price}])
+    features = ["day", "month", "year", "day_of_week", "day_of_year"]
 
-    prediction = model.predict(prediction_data)
+    X = df[features]
+    y = df["total_amount"]
 
-    return round(float(prediction[0]), 2)
+    model = LinearRegression()
+    model.fit(X, y)
+
+    prediction_date = pd.Timestamp(year, month, day)
+
+    input_data = pd.DataFrame([{
+        "day": prediction_date.day,
+        "month": prediction_date.month,
+        "year": prediction_date.year,
+        "day_of_week": prediction_date.dayofweek,
+        "day_of_year": prediction_date.dayofyear
+    }])
+
+    prediction = model.predict(input_data)[0]
+    prediction = max(0, prediction)
+
+    return round(prediction, 2)
+
+def evaluate_sales_model(company_id, product_id):
+    df = prepare_product_sales(company_id, product_id)
+
+    if df is None or len(df) < 5:
+        return None
+
+    features = ["day", "month", "year", "day_of_week", "day_of_year"]
+    X = df[features]
+    y = df["total_amount"]
+
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+    model = LinearRegression()
+    model.fit(X_train, y_train)
+
+    predictions = model.predict(X_test)
+
+    error = mean_absolute_error(y_test, predictions)
+
+    return round(error, 2)

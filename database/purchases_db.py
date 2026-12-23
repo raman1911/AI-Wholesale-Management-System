@@ -1,14 +1,9 @@
 from .connection_db import connect_db
 
-# Check duplicate purchase bill
 def purchase_exists(company_id, bill_number):
-    query = """
-    SELECT purchase_id FROM purchases
-    WHERE company_id=%s AND bill_number=%s
-    """
+    query = """SELECT purchase_id FROM purchases WHERE company_id=%s AND bill_number=%s"""
 
     conn = connect_db()
-
     if conn is None:
         return None
 
@@ -26,43 +21,25 @@ def purchase_exists(company_id, bill_number):
         cursor.close()
         conn.close()
 
-# Get all purchase orders
 def get_purchase_orders(company_id, search=None):
-    query = """
-    SELECT p.purchase_id, p.bill_number, p.purchase_date, p.quantity, p.purchase_price, p.total_amount, d.dealer_name, pr.product_name, p.created_date
-    FROM purchases p
+    query = """SELECT p.purchase_id, p.bill_number, p.purchase_date, p.quantity, p.purchase_price, p.total_amount, d.dealer_name, pr.product_name, p.created_date FROM purchases p
     LEFT JOIN dealers d
     ON p.dealer_id = d.dealer_id
     LEFT JOIN products pr
     ON p.product_id = pr.product_id
-    WHERE p.company_id=%s
-    """
+    WHERE p.company_id=%s"""
 
     params = [company_id]
 
     if search:
-        query += """
-        AND (
-            p.bill_number LIKE %s
-            OR d.dealer_name LIKE %s
-            OR pr.product_name LIKE %s
-        )
-        """
-
+        query += """ AND (p.bill_number LIKE %s OR d.dealer_name LIKE %s OR pr.product_name LIKE %s)"""
         like_search = f"%{search}%"
 
-        params.extend(
-            [
-                like_search,
-                like_search,
-                like_search
-            ]
-        )
+        params.extend([like_search, like_search, like_search])
 
-    query += """ORDER BY p.purchase_id DESC"""
+    query += """ ORDER BY p.purchase_id DESC"""
 
     conn = connect_db()
-
     if conn is None:
         return []
 
@@ -80,70 +57,34 @@ def get_purchase_orders(company_id, search=None):
         cursor.close()
         conn.close()
 
-# Add purchase
 def add_purchase(company_id, dealer_id, product_id, bill_number, quantity, purchase_price, purchase_date):
     conn = connect_db()
-
     if conn is None:
         return None
 
     cursor = conn.cursor()
 
     try:
-        # Duplicate bill check
-        if purchase_exists(company_id, bill_number):
-            return False
-
-        # Check product belongs to company
-        cursor.execute(
-            """
-            SELECT product_id FROM products
-            WHERE product_id=%s AND company_id=%s
-            """,
-            (product_id, company_id)
-        )
+        cursor.execute("""SELECT product_id FROM products WHERE product_id=%s AND company_id=%s""", (product_id, company_id))
 
         if cursor.fetchone() is None:
             return None
 
-        # Check dealer belongs to company
-        cursor.execute(
-            """
-            SELECT dealer_id FROM dealers
-            WHERE dealer_id=%s AND company_id=%s
-            """,
-            (dealer_id, company_id)
-        )
+        cursor.execute("""SELECT dealer_id FROM dealers WHERE dealer_id=%s AND company_id=%s""", (dealer_id, company_id))
 
         if cursor.fetchone() is None:
             return None
 
-        # Calculate total amount
         total_amount = quantity * purchase_price
 
-        # Insert purchase
-        cursor.execute(
-            """
-            INSERT INTO purchases
-            (company_id, dealer_id, product_id, bill_number, quantity, purchase_price, total_amount, purchase_date)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s)
-            """,
-            (company_id, dealer_id, product_id, bill_number, quantity, purchase_price, total_amount, purchase_date)
-        )
+        cursor.execute("""INSERT INTO purchases(company_id, dealer_id, product_id, bill_number, quantity, purchase_price, total_amount, purchase_date) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""", (company_id, dealer_id, product_id, bill_number, quantity, purchase_price, total_amount, purchase_date))
 
         purchase_id = cursor.lastrowid
 
-        # Update product stock
-        cursor.execute(
-            """
-            UPDATE products
-            SET
-                stock_quantity = stock_quantity + %s,
-                purchase_price = %s
-            WHERE product_id=%s AND company_id=%s
-            """,
-            ( quantity, purchase_price, product_id, company_id)
-        )
+        cursor.execute("""UPDATE products
+            SET stock_quantity = stock_quantity + %s, purchase_price = %s
+            WHERE product_id=%s AND company_id=%s""",
+            (quantity, purchase_price, product_id, company_id))
 
         conn.commit()
         return purchase_id
