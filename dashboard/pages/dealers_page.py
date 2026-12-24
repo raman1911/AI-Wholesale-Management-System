@@ -1,6 +1,5 @@
 import streamlit as st
-from database.dealers_db import (add_dealer, delete_dealer, get_dealers, update_dealer,
-                                 dealer_has_purchases)
+from database.dealers_db import (add_dealer, delete_dealer, get_dealers, update_dealer, dealer_has_purchases)
 from utils.notifications import set_timed_success, show_timed_success
 
 
@@ -14,23 +13,23 @@ def dealers_page(company_id):
 
     show_timed_success(st, "dealer")
     dealers = get_dealers(company_id)
+    categories = sorted({d["category"] for d in dealers if d["category"]})
 
     # search and filter
     col1, col2 = st.columns([3, 1])
-    search = col1.text_input("🔍 Search name or phone").strip().lower()
-    cities = sorted({d["city"] for d in dealers if d["city"]})
-    city = col2.selectbox("City", ["All"] + cities)
+    search = col1.text_input("🔍 Search company, dealer, phone or item").strip().lower()
+    category = col2.selectbox("Category", ["All"] + categories)
 
     shown = [d for d in dealers
-             if search in f"{d['dealer_name']} {d['phone'] or ''}".lower()
-             and city in ("All", d["city"])]
+             if search in f"{d['company_name']} {d['dealer_name'] or ''} {d['phone'] or ''} {d['items'] or ''}".lower()
+             and category in ("All", d["category"])]
 
     if not shown:
         st.info("No dealers found.")
         return
 
     widths = [3, 2, 2, 2, 1, 1, 1]
-    titles = ["Dealer", "Contact", "Phone", "City", "View", "Edit", "Delete"]
+    titles = ["Company Name", "Dealer Name", "Category", "Phone", "View", "Edit", "Delete"]
     if not can_edit:
         widths, titles = widths[:5], titles[:5]
 
@@ -39,10 +38,10 @@ def dealers_page(company_id):
 
     for d in shown:
         row = st.columns(widths)
-        row[0].write(d["dealer_name"])
-        row[1].write(d["contact_person"] or "-")
-        row[2].write(d["phone"] or "-")
-        row[3].write(d["city"] or "-")
+        row[0].write(d["company_name"])
+        row[1].write(d["dealer_name"] or "-")
+        row[2].write(d["category"] or "-")
+        row[3].write(d["phone"] or "-")
 
         key = d["dealer_id"]
         if row[4].button("👁️", key=f"view_{key}"):
@@ -65,26 +64,26 @@ def edit_popup(company_id, d):
 
 
 def dealer_form(company_id, d):
-    key = d.get("dealer_id", "new")     # empty d means a new dealer
+    key = d.get("dealer_id", "new")     # "new" when adding
     old = lambda field: d.get(field) or ""
 
-    c1, c2 = st.columns(2)
-    name = c1.text_input("Dealer Name *", old("dealer_name"), key=f"name_{key}").strip()
-    contact = c2.text_input("Contact Person", old("contact_person"), key=f"contact_{key}").strip()
-    phone = c1.text_input("Phone *", old("phone"), max_chars=10, key=f"phone_{key}").strip()
-    email = c2.text_input("Email", old("email"), key=f"email_{key}").strip()
-    gst = c1.text_input("GST Number", old("gst_number"), max_chars=15, key=f"gst_{key}").strip()
-    city = c2.text_input("City", old("city"), key=f"city_{key}").strip()
-    state = c1.text_input("State", old("state"), key=f"state_{key}").strip()
+    company_name = st.text_input("Company Name *", old("company_name"), key=f"company_{key}").strip()
+    dealer_name = st.text_input("Dealer Name *", old("dealer_name"), key=f"dealer_{key}").strip()
+    phone = st.text_input("Phone No *", old("phone"), max_chars=10, key=f"phone_{key}").strip()
+    gst = st.text_input("GST No", old("gst_number"), max_chars=15, key=f"gst_{key}").strip()
     address = st.text_area("Address", old("address"), key=f"address_{key}").strip()
+    category = st.text_input("Category they sell *", old("category"), max_chars=50, key=f"category_{key}").strip().title()
+    items = st.text_area("Things they sell * (e.g. Milk, Butter)", old("items"), max_chars=500, key=f"items_{key}").strip()
 
     if st.button("Save", type="primary", key=f"save_{key}"):
-        if not name:
-            st.warning("Enter the dealer name.")
+        if not (company_name and dealer_name and category and items):
+            st.warning("Please fill all fields marked *.")
         elif not (phone.isdigit() and len(phone) == 10):
             st.warning("Phone must be 10 digits.")
         else:
-            values = (name, contact, phone, email, gst, address, city, state)
+            # email, city and state are not on the form, so keep the saved values
+            values = (company_name, dealer_name, phone, old("email"), gst, address,
+                      old("city"), old("state"), category, items)
 
             if d:
                 saved = update_dealer(key, company_id, *values)
@@ -94,7 +93,7 @@ def dealer_form(company_id, d):
             if saved:
                 set_timed_success(st, "dealer", "Dealer saved.")
             else:
-                st.error("Could not save. This dealer may already exist.")
+                st.error("Could not save. This company may already exist.")
 
 
 @st.dialog("Dealer Details")
@@ -106,7 +105,7 @@ def view_popup(d):
 
 @st.dialog("Delete Dealer")
 def delete_popup(company_id, d):
-    st.write(f"Delete **{d['dealer_name']}**? This cannot be undone.")
+    st.write(f"Delete **{d['company_name']}**? This cannot be undone.")
 
     if st.button("Yes, delete", type="primary"):
         if dealer_has_purchases(company_id, d["dealer_id"]):

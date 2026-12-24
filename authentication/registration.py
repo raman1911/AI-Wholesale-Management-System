@@ -1,107 +1,71 @@
+import re
+
 import streamlit as st
 from database.auth_db import register_company
 
 
 def registration_page():
-    st.subheader("Company Registration")
+    st.subheader("🏢 Company Registration")
+    st.caption("Fields marked * are required.")
 
-    with st.form("registration_form"):
+    st.markdown("**Company details**")
+    c1, c2 = st.columns(2)
+    company_name = c1.text_input("Company Name *").strip()
+    owner_name = c2.text_input("Owner Name *").strip()
 
-        st.write("Company Details")
+    business_type = c1.selectbox(
+        "Business Type *",
+        ["General Wholesale", "Grocery", "Electronics", "Medical", "Hardware", "Other"])
+    if business_type == "Other":
+        business_type = c2.text_input("Your Business Type *").strip().title()
 
-        company_name = st.text_input("Company Name")
-        owner_name = st.text_input("Owner Name")
+    c1, c2 = st.columns(2)
+    phone = c1.text_input("Phone Number *", max_chars=10).strip()
+    email = c2.text_input("Email").strip()
+    gst_number = c1.text_input("GST Number", max_chars=15).strip().upper()
+    pincode = c2.text_input("Pincode", max_chars=6).strip()
+    city = c1.text_input("City").strip()
+    state = c2.text_input("State").strip()
+    address = st.text_area("Address *").strip()
 
-        business_type = st.selectbox(
-            "Business Type",
-            [
-                "General Wholesale",
-                "Grocery",
-                "Electronics",
-                "Medical",
-                "Hardware",
-                "Other"
-            ]
-        )
+    st.markdown("**Owner account**")
+    username = st.text_input("Create Username *").strip()
+    c1, c2 = st.columns(2)
+    password = c1.text_input("Create Password *", type="password",
+                             help="At least 6 characters, with a letter and a number")
+    confirm = c2.text_input("Confirm Password *", type="password")
 
-        gst_number = st.text_input("GST Number (Optional)")
-        phone = st.text_input("Phone Number")
-        email = st.text_input("Email")
-        address = st.text_area("Address")
-        city = st.text_input("City")
-        state = st.text_input("State")
-        pincode = st.text_input("Pincode")
+    if st.button("Register Company", type="primary", use_container_width=True):
+        errors = []
 
-        st.write("Admin Account")
+        if not (company_name and owner_name and business_type and address):
+            errors.append("Fill in company name, owner, business type and address.")
+        if not re.fullmatch(r"[6-9]\d{9}", phone):
+            errors.append("Enter a valid 10-digit mobile number.")
+        if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            errors.append("Enter a valid email.")
+        if gst_number and not re.fullmatch(r"[0-9A-Z]{15}", gst_number):
+            errors.append("GST number must be 15 letters and digits.")
+        if pincode and not re.fullmatch(r"\d{6}", pincode):
+            errors.append("Pincode must be 6 digits.")
+        if not re.fullmatch(r"\w{3,50}", username):
+            errors.append("Username needs 3 or more letters or digits, with no spaces.")
+        if len(password) < 6 or not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+            errors.append("Password needs 6 or more characters, with a letter and a number.")
+        elif password != confirm:
+            errors.append("Passwords do not match.")
 
-        username = st.text_input("Create Username")
-        password = st.text_input(
-            "Create Password",
-            type="password"
-        )
-
-        confirm_password = st.text_input(
-            "Confirm Password",
-            type="password"
-        )
-
-        submitted = st.form_submit_button(
-            "Register Company"
-        )
-
-    if submitted:
-        company_name = company_name.strip()
-        owner_name = owner_name.strip()
-        gst_number = gst_number.strip()
-        phone = phone.strip()
-        email = email.strip()
-        address = address.strip()
-        city = city.strip()
-        state = state.strip()
-        pincode = pincode.strip()
-        username = username.strip()
-
-        if company_name == "":
-            st.warning("Please enter Company Name")
-
-        elif owner_name == "":
-            st.warning("Please enter Owner Name")
-
-        elif address == "":
-            st.warning("Please enter Address")
-
-        elif phone == "":
-            st.warning("Please enter Phone Number")
-
-        elif username == "":
-            st.warning("Please enter Username")
-
-        elif password == "":
-            st.warning("Please enter Password")
-
-        elif password != confirm_password:
-            st.error("Passwords do not match")
-
+        if errors:
+            for error in errors:
+                st.error(error)
         else:
             registered, message = register_company(
-                company_name,
-                owner_name,
-                business_type,
-                gst_number,
-                phone,
-                email,
-                address,
-                city,
-                state,
-                pincode,
-                username,
-                password
-            )
+                company_name, owner_name, business_type, gst_number, phone, email,
+                address, city, state, pincode, username, password)
 
             if registered:
-                st.success(message)
+                st.session_state["registered_message"] = message
                 st.session_state["page"] = "login"
                 st.rerun()
-
             else:
                 st.error(message)
