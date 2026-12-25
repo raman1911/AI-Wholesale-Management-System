@@ -47,4 +47,10 @@ def delete_dealer(dealer_id, company_id):
 
 def dealer_has_purchases(company_id, dealer_id):
     query = "SELECT purchase_id FROM purchases WHERE company_id=%s AND dealer_id=%s LIMIT 1"
+    if _fetch_one(query, (company_id, dealer_id)) is not None:
+        return True
+
+    # a rough bill still waiting for goods also needs this supplier
+    query = """SELECT order_id FROM purchase_orders
+               WHERE company_id=%s AND dealer_id=%s AND status='Waiting' LIMIT 1"""
     return _fetch_one(query, (company_id, dealer_id)) is not None

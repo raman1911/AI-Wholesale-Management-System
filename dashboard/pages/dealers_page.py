@@ -7,8 +7,8 @@ def dealers_page(company_id):
     can_edit = st.session_state.user["role"] in ["Admin", "Manager"]
 
     left, right = st.columns([4, 1])
-    left.title("🤝 Dealers")
-    if can_edit and right.button("➕ Add Dealer", type="primary"):
+    left.title("🤝 Suppliers")
+    if can_edit and right.button("➕ Add Supplier", type="primary"):
         add_popup(company_id)
 
     show_timed_success(st, "dealer")
@@ -25,11 +25,11 @@ def dealers_page(company_id):
              and category in ("All", d["category"])]
 
     if not shown:
-        st.info("No dealers found.")
+        st.info("No suppliers found.")
         return
 
     widths = [3, 2, 2, 2, 1, 1, 1]
-    titles = ["Company Name", "Dealer Name", "Category", "Phone", "View", "Edit", "Delete"]
+    titles = ["Company Name", "Supplier Name", "Category", "Phone", "View", "Edit", "Delete"]
     if not can_edit:
         widths, titles = widths[:5], titles[:5]
 
@@ -53,12 +53,12 @@ def dealers_page(company_id):
                 delete_popup(company_id, d)
 
 
-@st.dialog("Add Dealer", width="large")
+@st.dialog("Add Supplier", width="large")
 def add_popup(company_id):
     dealer_form(company_id, {})
 
 
-@st.dialog("Edit Dealer", width="large")
+@st.dialog("Edit Supplier", width="large")
 def edit_popup(company_id, d):
     dealer_form(company_id, d)
 
@@ -68,7 +68,7 @@ def dealer_form(company_id, d):
     old = lambda field: d.get(field) or ""
 
     company_name = st.text_input("Company Name *", old("company_name"), key=f"company_{key}").strip()
-    dealer_name = st.text_input("Dealer Name *", old("dealer_name"), key=f"dealer_{key}").strip()
+    dealer_name = st.text_input("Supplier Name *", old("dealer_name"), key=f"dealer_{key}").strip()
     phone = st.text_input("Phone No *", old("phone"), max_chars=10, key=f"phone_{key}").strip()
     gst = st.text_input("GST No", old("gst_number"), max_chars=15, key=f"gst_{key}").strip()
     address = st.text_area("Address", old("address"), key=f"address_{key}").strip()
@@ -91,19 +91,19 @@ def dealer_form(company_id, d):
                 saved = add_dealer(company_id, *values)
 
             if saved:
-                set_timed_success(st, "dealer", "Dealer saved.")
+                set_timed_success(st, "dealer", "Supplier saved.")
             else:
                 st.error("Could not save. This company may already exist.")
 
 
-@st.dialog("Dealer Details")
+@st.dialog("Supplier Details")
 def view_popup(d):
     for field, value in d.items():
         if field != "dealer_id":
             st.write(f"**{field.replace('_', ' ').title()}:** {value or '-'}")
 
 
-@st.dialog("Delete Dealer")
+@st.dialog("Delete Supplier")
 def delete_popup(company_id, d):
     st.write(f"Delete **{d['company_name']}**? This cannot be undone.")
 

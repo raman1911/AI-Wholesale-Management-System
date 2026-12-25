@@ -37,7 +37,7 @@ def get_sales_orders(company_id, search=None):
         cursor.close()
         conn.close()
 
-def add_sales_order(company_id, customer_name, customer_phone, sale_date, items):
+def add_sales_order(company_id, customer_name, customer_phone, sale_date, items, details=None, paid=0, mode=None):
     if not items:
         return None
 
@@ -93,6 +93,16 @@ def add_sales_order(company_id, customer_name, customer_phone, sale_date, items)
         placeholders = ",".join(["%s"] * len(sale_ids))
 
         cursor.execute(f""" UPDATE sales SET bill_number=%s WHERE company_id=%s AND sale_id IN ({placeholders})""", (bill_number, company_id, *sale_ids))
+
+        # customer details and first payment are saved together with the sale
+        if details:
+            cursor.execute("""INSERT INTO sale_bills(company_id, bill_number, customer_type, shop_name, address, gstin)
+                              VALUES(%s,%s,%s,%s,%s,%s)""",
+                           (company_id, bill_number, details["customer_type"], details["shop_name"],
+                            details["address"], details["gstin"]))
+            if paid > 0:
+                cursor.execute("""INSERT INTO sale_payments(company_id, bill_number, amount, mode, paid_date)
+                                  VALUES(%s,%s,%s,%s,%s)""", (company_id, bill_number, paid, mode, sale_date))
 
         conn.commit()
 

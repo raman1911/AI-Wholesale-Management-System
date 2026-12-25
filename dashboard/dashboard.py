@@ -12,19 +12,19 @@ from dashboard.pages.employees_page import employees_page
 
 # which pages each role can open
 ACCESS = {
-    "Admin": ["🏠 Home", "📦 Products", "🤝 Dealers", "🛒 Purchase", "💰 Sales",
+    "Admin": ["🏠 Home", "📦 Products", "🤝 Supplier", "🛒 Purchase", "💰 Sales",
               "🔍 Business Analytics", "📊 Reports", "👥 Employees"],
-    "Manager": ["🏠 Home", "📦 Products", "🤝 Dealers",
+    "Manager": ["🏠 Home", "📦 Products", "🤝 Supplier",
                 "🔍 Business Analytics", "📊 Reports"],
     "Sales Person": ["🏠 Home", "📦 Products", "💰 Sales"],
-    "Purchase Person": ["🏠 Home", "📦 Products", "🤝 Dealers", "🛒 Purchase"],
+    "Purchase Person": ["🏠 Home", "📦 Products", "🤝 Supplier", "🛒 Purchase"],
 }
 
 # which function draws each page
 PAGES = {
     "🏠 Home": home_page,
     "📦 Products": products_page,
-    "🤝 Dealers": dealers_page,
+    "🤝 Supplier": dealers_page,
     "🛒 Purchase": purchase_page,
     "💰 Sales": sales_page,
     "🔍 Business Analytics": business_analytics_page,

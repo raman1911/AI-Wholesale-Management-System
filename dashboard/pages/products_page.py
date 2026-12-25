@@ -1,5 +1,6 @@
 import streamlit as st
 from database.products_db import (add_product, delete_product, get_products, update_product, product_is_used)
+from database.price_history_db import record_prices, get_price_history
 from utils.notifications import set_timed_success, show_timed_success
 
 
@@ -12,6 +13,7 @@ def products_page(company_id):
         add_popup(company_id)
 
     show_timed_success(st, "product")
+    record_prices(company_id)    # saves a starting price for older products
     products = get_products(company_id)
 
     # alerts
@@ -35,10 +37,10 @@ def products_page(company_id):
         st.info("No products found.")
         return
 
-    widths = [3, 2, 2, 2, 1, 1, 1]
-    titles = ["Product", "Category", "Price (₹)", "Stock", "View", "Edit", "Delete"]
+    widths = [3, 2, 2, 2, 1, 1, 1, 1]
+    titles = ["Product", "Category", "Price (₹)", "Stock", "View", "History", "Edit", "Delete"]
     if not can_edit:
-        widths, titles = widths[:5], titles[:5]
+        widths, titles = widths[:6], titles[:6]
 
     for column, title in zip(st.columns(widths), titles):
         column.markdown(f"**{title}**")
@@ -60,10 +62,12 @@ def products_page(company_id):
         key = p["product_id"]
         if row[4].button("👁️", key=f"view_{key}"):
             view_popup(p, can_edit)
+        if row[5].button("📈", key=f"history_{key}"):
+            history_popup(company_id, p, can_edit)
         if can_edit:
-            if row[5].button("✏️", key=f"edit_{key}"):
+            if row[6].button("✏️", key=f"edit_{key}"):
                 edit_popup(company_id, p)
-            if row[6].button("🗑️", key=f"delete_{key}"):
+            if row[7].button("🗑️", key=f"delete_{key}"):
                 delete_popup(company_id, p)
 
 
@@ -132,6 +136,26 @@ def view_popup(p, can_edit):
     for field, value in p.items():
         if field not in hidden:
             st.write(f"**{field.replace('_', ' ').title()}:** {'-' if value is None else value}")
+
+
+@st.dialog("Price History", width="large")
+def history_popup(company_id, p, can_edit):
+    st.subheader(p["product_name"])
+    rows = []
+    for h in get_price_history(company_id, p["product_id"]):
+        row = {"Changed on": h["changed_date"]}
+        if can_edit:     # purchase price is only for Admin and Manager
+            row["Purchase Price"] = float(h["purchase_price"] or 0)
+        row["Selling Price"] = float(h["selling_price"] or 0)
+        rows.append(row)
+
+    if not rows:
+        st.info("No price history yet.")
+        return
+
+    st.dataframe(rows, hide_index=True)
+    if len(rows) > 1:
+        st.line_chart(rows, x="Changed on", y=[name for name in rows[0] if name != "Changed on"])
 
 
 @st.dialog("Delete Product")

@@ -1,4 +1,5 @@
 from .utils_db import _fetch_all, _fetch_one, _execute_commit
+from .price_history_db import record_prices
 
 def product_exists(company_id, product_name):
     query = """SELECT product_id FROM products WHERE company_id=%s AND product_name=%s"""
@@ -26,7 +27,10 @@ def add_product(company_id, product_name, category, brand, unit, purchase_price,
 
     query = """INSERT INTO products(company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
 
-    return _execute_commit(query, (company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description), fetch_lastrow=True)
+    product_id = _execute_commit(query, (company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description), fetch_lastrow=True)
+    if product_id:
+        record_prices(company_id)
+    return product_id
 
 def update_product(product_id, company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description):
     query = """UPDATE products
@@ -34,7 +38,10 @@ def update_product(product_id, company_id, product_name, category, brand, unit, 
     WHERE product_id=%s AND company_id=%s
     """
 
-    return _execute_commit(query, (product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, product_id, company_id))
+    saved = _execute_commit(query, (product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, product_id, company_id))
+    if saved:
+        record_prices(company_id)
+    return saved
 
 def delete_product(product_id, company_id):
     query = """DELETE FROM products WHERE product_id=%s AND company_id=%s"""
@@ -52,4 +59,11 @@ def product_is_used(company_id, product_id):
                UNION ALL
                SELECT 1 FROM purchases WHERE company_id=%s AND product_id=%s
                LIMIT 1"""
-    return _fetch_one(query, (company_id, product_id, company_id, product_id)) is not None
+    if _fetch_one(query, (company_id, product_id, company_id, product_id)) is not None:
+        return True
+
+    # a rough bill still waiting for goods also needs this product
+    query = """SELECT i.item_id FROM purchase_order_items i
+               JOIN purchase_orders o ON o.order_id = i.order_id
+               WHERE o.company_id=%s AND i.product_id=%s AND o.status='Waiting' LIMIT 1"""
+    return _fetch_one(query, (company_id, product_id)) is not None

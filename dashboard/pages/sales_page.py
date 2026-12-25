@@ -1,364 +1,211 @@
-import streamlit as st
 from datetime import date
+
+import streamlit as st
 
 from database import get_products
 from database.auth_db import get_company_details
-from database.sales_db import add_sales_order, get_sales_orders
+from database.sales_db import add_sales_order
+from database.sale_bills_db import (create_sale_tables, get_sale_bills, get_sale_items,
+                                    get_sale_payments, add_sale_payment)
+from utils.sales_invoice import sales_invoice_pdf
 
-from utils.bill_pdf import save_bill_pdf
-from utils.notifications import set_timed_success, show_timed_success
+CUSTOMER_TYPES = ["Shopkeeper", "Local customer", "Wholesaler", "Other"]
+MODES = ["Cash", "UPI", "Card", "Bank transfer", "Cheque"]
+
 
 def sales_page(company_id):
-    st.title("💰 Sales Management")
+    st.title("💰 Sales")
+    message = st.session_state.pop("sale_message", None)
+    if message:
+        st.toast(message, icon="✅")
 
-    if "sale_items" not in st.session_state:
-        st.session_state.sale_items = []
-
-    user = st.session_state.get("user")
-    resolved_company_id = company_id if company_id is not None else (user.get("company_id") if user else None)
-
-    if not resolved_company_id:
-        st.warning("Company context is missing. Please login again.")
+    if not create_sale_tables():
+        st.error("Could not set up the sales tables. Check the database connection.")
         return
 
-    company_id = resolved_company_id
-    products = get_products(company_id)
-
-    tab1, tab2, tab3 = st.tabs(["Sales Entry", "Sales History", "Saved Bills"])
-
-    show_timed_success(st, "sale")
-
+    tab1, tab2 = st.tabs(["New Sale", "Bills & Payments"])
     with tab1:
-        if st.session_state.pop("reset_sale_form", False):
-            st.session_state.sale_customer_name = ""
-            st.session_state.sale_customer_phone = ""
-            st.session_state.sale_date = date.today()
-            if products:
-                st.session_state.selected_sale_product = f"{products[0]['product_id']} - {products[0]['product_name']}"
-            st.session_state.sale_quantity = 1
-            st.session_state.sale_selling_price = 0.0
-            st.session_state.last_selected_product = None
-            st.session_state.price_product_id = None
-
-        if not products:
-            st.warning("Please add products before creating sales.")
-            return
-
-        if st.session_state.get("last_invoice_pdf"):
-            st.info("Invoice PDF generated for printing.")
-            st.download_button(
-                label="Print / Download Invoice PDF",
-                data=st.session_state.last_invoice_pdf,
-                file_name=st.session_state.last_invoice_filename,
-                mime="application/pdf",
-                use_container_width=True,
-            )
-
-        st.subheader("Customer Details")
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            customer_name = st.text_input("Customer Name", key="sale_customer_name")
-
-        with col2:
-            customer_phone = st.text_input("Customer Phone", key="sale_customer_phone")
-
-        sale_date = st.date_input("Sale Date", value=date.today(), key="sale_date")
-
-        st.divider()
-
-        st.subheader("Add Products")
-
-        product_options = {
-            f"{p['product_id']} - {p['product_name']}": p
-            for p in products
-        }
-
-        selected_product = st.selectbox(
-            "Product",
-            list(product_options.keys()),
-            key="selected_sale_product"
-        )
-
-        selected_product_data = product_options[selected_product]
-        product_id = selected_product_data["product_id"]
-        default_price = float(selected_product_data["selling_price"])
-
-        if st.session_state.get("last_selected_product") != selected_product:
-            st.session_state.sale_selling_price = default_price
-            st.session_state.last_selected_product = selected_product
-        if st.session_state.get("price_product_id") != product_id:
-            st.session_state.sale_selling_price = default_price
-            st.session_state.price_product_id = product_id
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            quantity = st.number_input(
-                "Quantity",
-                min_value=1,
-                step=1,
-                value=1,
-                key="sale_quantity"
-            )
-
-        with col2:
-            selling_price = st.number_input(
-                "Selling Price",
-                min_value=0.0,
-                step=0.01,
-                key="sale_selling_price"
-            )
-
-        item_total = quantity * selling_price
-        st.info(f"Item Total: ₹ {item_total:,.2f}")
-
-        if st.button("Add Item", use_container_width=True):
-            if quantity <= 0:
-                st.warning("Quantity must be greater than zero.")
-            elif selling_price <= 0:
-                st.warning("Selling price must be greater than zero.")
-            else:
-                item = {
-                    "product_id": product_id,
-                    "product_name": selected_product_data["product_name"],
-                    "quantity": quantity,
-                    "selling_price": selling_price,
-                    "total_amount": item_total
-                }
-                st.session_state.sale_items.append(item)
-                st.success(f"{selected_product_data['product_name']} added to bill")
-                st.rerun()
-
-        if st.session_state.sale_items:
-            st.divider()
-            st.subheader("Current Bill")
-
-            grand_total = 0
-
-            for index, item in enumerate(st.session_state.sale_items):
-                col1, col2, col3, col4, col5 = st.columns([3, 1, 1.5, 1.5, 0.7])
-
-                with col1:
-                    st.write(item["product_name"])
-
-                with col2:
-                    st.write(item["quantity"])
-
-                with col3:
-                    st.write(f"₹ {item['selling_price']:,.2f}")
-
-                with col4:
-                    st.write(f"₹ {item['total_amount']:,.2f}")
-
-                with col5:
-                    if st.button("❌", key=f"remove_item_{index}"):
-                        st.session_state.sale_items.pop(index)
-                        st.rerun()
-
-                grand_total += item["total_amount"]
-
-            st.divider()
-            st.subheader(f"Grand Total: ₹ {grand_total:,.2f}")
-
-            if st.button("Complete Sale", type="primary", use_container_width=True):
-                if not customer_name.strip():
-                    st.warning("Customer name is required.")
-                elif not customer_phone.strip():
-                    st.warning("Customer phone is required.")
-                else:
-                    result = add_sales_order(
-                        company_id=company_id,
-                        customer_name=customer_name.strip(),
-                        customer_phone=customer_phone.strip(),
-                        sale_date=sale_date,
-                        items=st.session_state.sale_items.copy()
-                    )
-
-                    if result and result.get("status") == "SUCCESS":
-                        bill_number = result["bill_number"]
-                        invoice_rows = []
-                        for item in st.session_state.sale_items:
-                            invoice_rows.append({
-                                "bill_number": bill_number,
-                                "sale_date": str(sale_date),
-                                "customer_name": customer_name.strip(),
-                                "customer_phone": customer_phone.strip(),
-                                "product_name": item["product_name"],
-                                "quantity": item["quantity"],
-                                "selling_price": item["selling_price"],
-                                "total_amount": item["total_amount"],
-                                "unit": "pcs",
-                            })
-
-                        company = get_company_details(company_id)
-                        pdf_path, pdf_bytes = save_bill_pdf(
-                            company_id,
-                            bill_number,
-                            company,
-                            invoice_rows
-                        )
-
-                        st.session_state.last_saved_bill = bill_number
-                        st.session_state.last_invoice_pdf = pdf_bytes
-                        st.session_state.last_invoice_filename = f"{bill_number}.pdf"
-                        st.session_state.sale_items = []
-                        st.session_state.reset_sale_form = True
-                        set_timed_success(st, "sale", f"Sale saved successfully! Bill Number: {bill_number}")
-
-                    elif result and result.get("status") == "INSUFFICIENT_STOCK":
-                        st.error(
-                            f"Insufficient stock for {result['product_name']}. "
-                            f"Available: {result['available']}, Requested: {result['requested']}."
-                        )
-
-                    elif result and result.get("status") == "PRODUCT_NOT_FOUND":
-                        st.error(f"Product not found: {result['product_name']}")
-
-                    elif result and result.get("status") == "ERROR":
-                        st.error(f"Sale could not be saved: {result['message']}")
-
-                    else:
-                        st.error("Sale could not be saved.")
-
+        new_sale(company_id)
     with tab2:
-        search = st.text_input(
-            "Search sales by bill number, customer name, phone, or product",
-            key="sales_search"
-        )
+        bills_and_payments(company_id)
 
-        sales_orders = get_sales_orders(company_id, search=search)
 
-        if sales_orders:
-            display_sales = [{
-                "S.No.": i,
-                "Bill No": order.get("bill_number", ""),
-                "Customer Name": order.get("customer_name", ""),
-                "Phone No": order.get("customer_phone", ""),
-                "Sale Date": order.get("sale_date", ""),
-                "Product Name": order.get("product_name", ""),
-                "Quantity": order.get("quantity", 0),
-                "Selling Price": order.get("selling_price", 0),
-                "Total Amount": order.get("total_amount", 0),
-            } for i, order in enumerate(sales_orders, start=1)]
+def invoice_button(company_id, bill, place):
+    number = bill["bill_number"]
+    pdf = sales_invoice_pdf(get_company_details(company_id) or {}, bill,
+                            get_sale_items(company_id, number), get_sale_payments(company_id, number))
+    st.download_button("⬇️ Download Invoice", pdf, file_name=f"{number}.pdf", mime="application/pdf",
+                       on_click="ignore", key=f"invoice_{place}_{number}")
 
-            st.dataframe(display_sales, use_container_width=True, hide_index=True)
+
+def new_sale(company_id):
+    last = st.session_state.get(f"last_sale_{company_id}")
+    if last:
+        bill = next((b for b in get_sale_bills(company_id) if b["bill_number"] == last), None)
+        if bill:
+            st.success(f"Bill {last} saved.")
+            invoice_button(company_id, bill, "new")
+
+    products = get_products(company_id)
+    if not products:
+        st.warning("Please add products before creating sales.")
+        return
+
+    # changing this number gives empty boxes after a sale is saved
+    form = st.session_state.setdefault("sale_form", 0)
+    cart = st.session_state.setdefault(f"sale_cart_{company_id}", [])
+
+    st.subheader("Customer Details")
+    col1, col2 = st.columns(2)
+    kind = col1.selectbox("Customer type", CUSTOMER_TYPES, key=f"kind_{form}")
+    name = col2.text_input("Customer name *", key=f"name_{form}").strip()
+    phone = col1.text_input("Mobile no *", max_chars=10, key=f"phone_{form}").strip()
+    shop = col2.text_input("Shop / business name (if any)", key=f"shop_{form}").strip()
+    address = col1.text_area("Delivery address (if delivery is needed)", key=f"address_{form}").strip()
+    gstin = col2.text_input("GSTIN (if any)", max_chars=15, key=f"gstin_{form}").strip().upper()
+
+    st.subheader("Add Items")
+    choices = {f"{p['product_name']} (#{p['product_id']})": p for p in products}
+    col1, col2, col3 = st.columns([3, 1, 1])
+    product = choices[col1.selectbox("Item", list(choices))]
+    quantity = col2.number_input("Quantity", min_value=1, step=1)
+    price = col3.number_input("Selling price (₹)", min_value=0.0,
+                              value=float(product["selling_price"] or 0), key=f"price_{product['product_id']}")
+    st.caption(f"In stock: {product['stock_quantity']} {product['unit'] or ''}")
+
+    if st.button("➕ Add Item"):
+        same = next((i for i in cart if i["product_id"] == product["product_id"]), None)
+        wanted = int(quantity) + (same["quantity"] if same else 0)
+        if price <= 0:
+            st.warning("Enter the selling price.")
+        elif wanted > product["stock_quantity"]:
+            st.warning(f"Only {product['stock_quantity']} in stock.")
         else:
-            st.info("No sales records found.")
+            if same:
+                same.update(quantity=wanted, selling_price=price)
+            else:
+                cart.append({"product_id": product["product_id"], "product_name": product["product_name"],
+                             "quantity": wanted, "selling_price": price})
+            st.session_state.pop(f"last_sale_{company_id}", None)
+            st.rerun()
 
-    with tab3:
-        st.subheader("Saved Bills")
+    if not cart:
+        return
 
-        sales_history = get_sales_orders(company_id)
+    st.subheader("Current Bill")
+    total = 0
+    for number, item in enumerate(cart):
+        amount = round(item["quantity"] * item["selling_price"], 2)
+        total += amount
+        col1, col2, col3 = st.columns([4, 3, 1])
+        col1.write(item["product_name"])
+        col2.write(f"{item['quantity']} × ₹{item['selling_price']:,.2f} = ₹{amount:,.2f}")
+        if col3.button("❌", key=f"sale_remove_{number}"):
+            cart.pop(number)
+            st.rerun()
+    total = round(total, 2)
+    st.subheader(f"Total: ₹{total:,.2f}")
 
-        if sales_history:
-            seen_bill_numbers = set()
-            bill_lists = []
+    status = st.radio("Payment", ["Paid", "Part paid", "Pending"], horizontal=True, key=f"status_{form}")
+    paid, mode = (total if status == "Paid" else 0), None
+    if status == "Part paid":
+        paid = st.number_input("Amount paid (₹)", min_value=0.0, key=f"paid_{form}")
+    if status != "Pending":
+        mode = st.selectbox("Payment mode", MODES, key=f"mode_{form}")
+    st.write(f"Pending: ₹{max(total - paid, 0):,.2f}")
 
-            for row in sales_history:
-                bill_number = row.get("bill_number")
-                if bill_number and bill_number not in seen_bill_numbers:
-                    seen_bill_numbers.add(bill_number)
-                    bill_lists.append({
-                        "bill_number": bill_number,
-                        "customer_name": row.get("customer_name"),
-                        "customer_phone": row.get("customer_phone"),
-                        "sale_date": row.get("sale_date"),
-                    })
-
-            st.dataframe(
-                [
-                    {
-                        "Bill Number": row["bill_number"],
-                        "Customer": row.get("customer_name"),
-                        "Phone": row.get("customer_phone"),
-                        "Date": row.get("sale_date")
-                    }
-                    for row in bill_lists
-                ],
-                use_container_width=True,
-                hide_index=True,
-            )
-
-            selected_bill = st.selectbox(
-                "Select Saved Invoice",
-                [row["bill_number"] for row in bill_lists],
-                key="selected_saved_bill_pdf"
-            )
-
-            bill_rows = [
-                item for item in sales_history if item.get("bill_number") == selected_bill
-            ]
-
-            if bill_rows:
-                company = get_company_details(company_id)
-                _, pdf_bytes = save_bill_pdf(company_id, selected_bill, company, bill_rows)
-
-                col1, col2 = st.columns(2)
-
-                with col1:
-                    st.download_button(
-                        label=f"⬇Download {selected_bill}.pdf",
-                        data=pdf_bytes,
-                        file_name=f"{selected_bill}.pdf",
-                        mime="application/pdf",
-                        use_container_width=True,
-                    )
-
-                with col2:
-                    preview_clicked = st.button(
-                        "👁️ View Invoice",
-                        key=f"view_invoice_{selected_bill}",
-                        use_container_width=True,
-                    )
-
-                if preview_clicked:
-                    company = get_company_details(company_id)
-                    invoice_html = [
-                        "<div style='font-family: Arial, sans-serif; background: white; border: 1px solid #dfe3e8; border-radius: 12px; padding: 24px; color: #1f2937; max-width: 900px;'>",
-                        f"<div style='text-align:center; font-size: 28px; font-weight: bold; margin-bottom: 8px;'>{company.get('company_name') or 'Wholesale Business'}</div>",
-                        f"<div style='text-align:center; font-size: 14px; color: #4b5563; margin-bottom: 18px;'>{(company.get('address') or '') + (' , ' + (company.get('city') or '')) if company.get('address') or company.get('city') else ''}</div>",
-                        "<hr style='border: 1px solid #e5e7eb; margin: 12px 0 18px 0;'>",
-                        "<div style='display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; margin-bottom: 20px;'>",
-                        f"<div><b>Bill No:</b> {selected_bill}</div>",
-                        f"<div><b>Date:</b> {bill_rows[0].get('sale_date') or 'N/A'}</div>",
-                        f"<div><b>Customer:</b> {bill_rows[0].get('customer_name') or '-'}</div>",
-                        f"<div><b>Phone:</b> {bill_rows[0].get('customer_phone') or '-'}</div>",
-                        "</div>",
-                        "<table style='width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px;'>",
-                        "<thead><tr style='background:#f3f4f6;'><th style='padding:10px; border:1px solid #dfe3e8; text-align:left;'>Product</th><th style='padding:10px; border:1px solid #dfe3e8; text-align:right;'>Qty</th><th style='padding:10px; border:1px solid #dfe3e8; text-align:right;'>Rate</th><th style='padding:10px; border:1px solid #dfe3e8; text-align:right;'>Amount</th></tr></thead>",
-                        "<tbody>"
-                    ]
-
-                    total_amount = 0
-                    for item in bill_rows:
-                        invoice_html.append(
-                            "<tr>"
-                            f"<td style='padding:10px; border:1px solid #dfe3e8;'>{item.get('product_name') or 'Product'}</td>"
-                            f"<td style='padding:10px; border:1px solid #dfe3e8; text-align:right;'>{item.get('quantity') or 0}</td>"
-                            f"<td style='padding:10px; border:1px solid #dfe3e8; text-align:right;'>₹ {float(item.get('selling_price', 0) or 0):,.2f}</td>"
-                            f"<td style='padding:10px; border:1px solid #dfe3e8; text-align:right;'>₹ {float(item.get('total_amount', 0) or 0):,.2f}</td>"
-                            "</tr>"
-                        )
-                        total_amount += float(item.get('total_amount', 0) or 0)
-
-                    invoice_html.extend([
-                        "</tbody>",
-                        "</table>",
-                        "<div style='margin-top: 18px; display: flex; justify-content: flex-end;'>",
-                        f"<div style='width: 280px; border: 1px solid #dfe3e8; border-radius: 10px; padding: 12px; background: #fafafa;'>",
-                        f"<div style='display:flex; justify-content:space-between; margin-bottom:8px;'><span>Subtotal</span><span>₹ {total_amount:,.2f}</span></div>",
-                        f"<div style='display:flex; justify-content:space-between; margin-bottom:8px;'><span>Total Items</span><span>{len(bill_rows)}</span></div>",
-                        f"<div style='display:flex; justify-content:space-between; font-weight:bold; font-size:16px;'><span>Grand Total</span><span>₹ {total_amount:,.2f}</span></div>",
-                        "</div>",
-                        "</div>",
-                        "<div style='margin-top: 22px; text-align:center; color:#6b7280; font-size: 12px;'>Thank you for your business.</div>",
-                        "</div>"
-                    ])
-
-                    st.markdown("\n".join(invoice_html), unsafe_allow_html=True)
-
-                st.info("Use View Invoice to preview the bill, or download it to print.")
+    if st.button("Complete Sale", type="primary"):
+        if not name:
+            st.warning("Enter the customer name.")
+        elif not (phone.isdigit() and len(phone) == 10):
+            st.warning("Mobile number must be 10 digits.")
+        elif gstin and len(gstin) != 15:
+            st.warning("GSTIN must be 15 characters.")
+        elif status == "Part paid" and not 0 < paid < total:
+            st.warning("Part payment must be more than 0 and less than the total.")
         else:
-            st.info("No saved bills found.")
+            details = {"customer_type": kind, "shop_name": shop, "address": address, "gstin": gstin}
+            result = add_sales_order(company_id, name, phone, date.today(), cart,
+                                     details=details, paid=paid, mode=mode) or {}
+            if result.get("status") == "SUCCESS":
+                cart.clear()
+                st.session_state.sale_form = form + 1
+                st.session_state[f"last_sale_{company_id}"] = result["bill_number"]
+                st.rerun()
+            elif result.get("status") == "INSUFFICIENT_STOCK":
+                st.error(f"Only {result['available']} of {result['product_name']} in stock.")
+            else:
+                st.error("Sale could not be saved.")
+
+
+def status_of(bill):
+    if bill["left"] <= 0:
+        return "🟢 Paid"
+    return "🟡 Part paid" if bill["paid"] > 0 else "🔴 Pending"
+
+
+def bills_and_payments(company_id):
+    bills = get_sale_bills(company_id)
+    if not bills:
+        st.info("No sales yet.")
+        return
+
+    col1, col2 = st.columns([3, 1])
+    search = col1.text_input("🔍 Search bill no, customer, mobile or shop").strip().lower()
+    status = col2.selectbox("Status", ["All", "🔴 Pending", "🟡 Part paid", "🟢 Paid"])
+    shown = [b for b in bills
+             if search in f"{b['bill_number']} {b['customer_name']} {b['customer_phone']} {b['shop_name'] or ''}".lower()
+             and status in ("All", status_of(b))]
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Total", f"₹{sum(b['total'] for b in shown):,.2f}")
+    col2.metric("Received", f"₹{sum(b['paid'] for b in shown):,.2f}")
+    col3.metric("Pending", f"₹{sum(b['left'] for b in shown):,.2f}")
+    if not shown:
+        st.info("No bills found.")
+        return
+
+    pages = (len(shown) - 1) // 20 + 1
+    page = st.number_input(f"Page (of {pages})", min_value=1, max_value=pages, step=1) if pages > 1 else 1
+
+    widths = [2, 3, 2, 2, 2, 2, 1]
+    for column, title in zip(st.columns(widths), ["Bill No", "Customer", "Date", "Total", "Pending", "Status", "Open"]):
+        column.markdown(f"**{title}**")
+    for b in shown[(page - 1) * 20:page * 20]:
+        row = st.columns(widths)
+        values = [b["bill_number"], b["customer_name"], str(b["sale_date"]),
+                  f"₹{b['total']:,.2f}", f"₹{b['left']:,.2f}", status_of(b)]
+        for column, value in zip(row, values):
+            column.write(value)
+        if row[6].button("📝", key=f"sale_open_{b['bill_number']}"):
+            bill_popup(company_id, b)
+
+
+@st.dialog("Customer Bill", width="large")
+def bill_popup(company_id, bill):
+    number = bill["bill_number"]
+    st.subheader(f"{number} - {bill['customer_name']}")
+    labels = [("Type", "customer_type"), ("Shop", "shop_name"), ("Mobile", "customer_phone"),
+              ("Address", "address"), ("GSTIN", "gstin")]
+    for label, field in labels:
+        if bill[field]:
+            st.write(f"**{label}:** {bill[field]}")
+
+    st.dataframe([{"Item": i["product_name"], "Quantity": i["quantity"], "Price": float(i["selling_price"]),
+                   "Amount": float(i["total_amount"])} for i in get_sale_items(company_id, number)],
+                 hide_index=True)
+    st.write(f"Total: ₹{bill['total']:,.2f}  |  Paid: ₹{bill['paid']:,.2f}  |  Pending: ₹{bill['left']:,.2f}")
+    for p in get_sale_payments(company_id, number):
+        st.write(f"Paid ₹{float(p['amount']):,.2f} by {p['mode']} on {p['paid_date']}")
+    invoice_button(company_id, bill, "popup")
+
+    if bill["left"] > 0:
+        amount = st.number_input("Amount received now (₹)", min_value=0.0, max_value=bill["left"],
+                                 value=bill["left"], key=f"receive_{number}_{bill['paid']}")
+        mode = st.selectbox("Payment mode", MODES, key=f"receive_mode_{number}")
+        if st.button("Add Payment", key=f"receive_add_{number}"):
+            if add_sale_payment(company_id, number, amount, mode, date.today()):
+                st.session_state["sale_message"] = "Payment added."
+                st.rerun()
+            else:
+                st.error("Could not add the payment.")
