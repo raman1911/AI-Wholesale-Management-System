@@ -13,7 +13,7 @@ def get_products(company_id, search=""):
         query += """ AND product_name LIKE %s"""
         params.append("%" + search + "%")
 
-    query += """ ORDER BY product_id ASC"""
+    query += """ ORDER BY product_name ASC, product_id ASC"""
 
     return _fetch_all(query, params)
 
@@ -21,8 +21,8 @@ def get_product_by_id(product_id, company_id):
     query = """SELECT * FROM products WHERE product_id=%s AND company_id=%s"""
     return _fetch_one(query, (product_id, company_id))
 
-def add_product(company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description):
-    if product_exists(company_id, product_name):
+def add_product(company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, same_name_ok=False):
+    if not same_name_ok and product_exists(company_id, product_name):
         return False
 
     query = """INSERT INTO products(company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
@@ -32,7 +32,7 @@ def add_product(company_id, product_name, category, brand, unit, purchase_price,
         record_prices(company_id)
     return product_id
 
-def update_product(product_id, company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description):
+def update_product(product_id, company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, same_name_ok=False):
     query = """UPDATE products
     SET product_name=%s, category=%s, brand=%s, unit=%s, purchase_price=%s, selling_price=%s, stock_quantity=%s, minimum_stock=%s, description=%s
     WHERE product_id=%s AND company_id=%s

@@ -3,12 +3,14 @@ import streamlit as st
 from authentication.login import login_page
 from authentication.registration import registration_page
 from dashboard.dashboard import dashboard_page
+from utils.keyboard import enable_arrow_keys
 
 st.set_page_config(
     page_title="Smart Wholesale Manager",
     page_icon="📦",
     layout="wide"
 )
+enable_arrow_keys()
 
 DEFAULT_STATE = {"logged_in": False, "user": None, "page": "login"}
 for key, value in DEFAULT_STATE.items():

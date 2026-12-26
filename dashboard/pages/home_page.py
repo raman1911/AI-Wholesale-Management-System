@@ -32,7 +32,7 @@ def home_page(company_id):
 
     if purchases:
         st.dataframe([{"Bill": p["bill_number"],
-                       "Dealer": p["dealer_name"],
+                       "Supplier": p["supplier_name"],
                        "Product": p["product_name"],
                        "Quantity": p["quantity"]} for p in purchases])
     else:

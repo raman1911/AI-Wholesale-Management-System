@@ -1,5 +1,6 @@
 """Customer details and payments for sales bills."""
 from .connection_db import connect_db
+from .extras_db import get_charges, bill_extra
 from .utils_db import _execute_commit, _fetch_all
 
 TABLES = (
@@ -32,8 +33,12 @@ def get_sale_bills(company_id):
                    WHERE company_id=%s GROUP BY bill_number) p ON p.bill_number = s.bill_number
         ORDER BY s.last_id DESC"""
     bills = _fetch_all(query, (company_id, company_id, company_id))
+    charges = get_charges(company_id, "sale")
     for bill in bills:
-        bill["total"] = float(bill["total"])
+        row = charges.get((0, bill["bill_number"])) or {}
+        for field in ("delivery", "gst", "discount"):
+            bill[field] = float(row.get(field) or 0)
+        bill["total"] = float(bill["total"]) + float(row.get("extra") or 0)
         # old bills have no payment record, so they are treated as paid
         bill["paid"] = float(bill["paid"]) if bill["customer_type"] else bill["total"]
         bill["left"] = round(bill["total"] - bill["paid"], 2)
@@ -41,10 +46,15 @@ def get_sale_bills(company_id):
 
 
 def get_sale_items(company_id, bill_number):
-    query = """SELECT pr.product_name, pr.unit, s.quantity, s.selling_price, s.total_amount
+    query = """SELECT pr.product_name, pr.unit, pr.unit_quantity, s.quantity, s.selling_price, s.total_amount
                FROM sales s LEFT JOIN products pr ON pr.product_id = s.product_id
                WHERE s.company_id=%s AND s.bill_number=%s ORDER BY s.sale_id"""
-    return _fetch_all(query, (company_id, bill_number))
+    items = _fetch_all(query, (company_id, bill_number))
+    for item in items:
+        if item["unit_quantity"]:
+            item["product_name"] = f"{item['product_name']} ({float(item['unit_quantity']):g} {item['unit'] or ''})"
+            item["unit"] = ""
+    return items
 
 
 def get_sale_payments(company_id, bill_number):
@@ -66,7 +76,7 @@ def add_sale_payment(company_id, bill_number, amount, mode, paid_date):
         cursor.execute("SELECT customer_type FROM sale_bills WHERE company_id=%s AND bill_number=%s FOR UPDATE", bill)
         found = cursor.fetchone()
         cursor.execute("SELECT SUM(total_amount) FROM sales WHERE company_id=%s AND bill_number=%s", bill)
-        total = float(cursor.fetchone()[0] or 0)
+        total = float(cursor.fetchone()[0] or 0) + bill_extra(company_id, "sale", 0, bill_number)
         cursor.execute("SELECT SUM(amount) FROM sale_payments WHERE company_id=%s AND bill_number=%s", bill)
         paid = float(cursor.fetchone()[0] or 0)
 

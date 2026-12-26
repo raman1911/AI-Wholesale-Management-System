@@ -10,7 +10,7 @@ TABLES = (
     """CREATE TABLE IF NOT EXISTS purchase_orders(
            order_id INT AUTO_INCREMENT PRIMARY KEY,
            company_id INT NOT NULL,
-           dealer_id INT NOT NULL,
+           supplier_id INT NOT NULL,
            order_date DATE NOT NULL,
            status VARCHAR(20) NOT NULL DEFAULT 'Waiting',
            bill_number VARCHAR(50),
@@ -26,7 +26,7 @@ TABLES = (
     """CREATE TABLE IF NOT EXISTS purchase_payments(
            payment_id INT AUTO_INCREMENT PRIMARY KEY,
            company_id INT NOT NULL,
-           dealer_id INT NOT NULL,
+           supplier_id INT NOT NULL,
            bill_number VARCHAR(50) NOT NULL,
            amount DECIMAL(12,2) NOT NULL,
            paid_date DATE NOT NULL)""",
@@ -38,7 +38,7 @@ def create_purchase_tables():
     return all(_execute_commit(query) for query in TABLES)
 
 
-def create_order(company_id, dealer_id, order_date, items):
+def create_order(company_id, supplier_id, order_date, items):
     """Save a rough bill. Returns its number, or None if it could not be saved."""
     conn = connect_db()
     if conn is None:
@@ -46,8 +46,8 @@ def create_order(company_id, dealer_id, order_date, items):
 
     cursor = conn.cursor()
     try:
-        cursor.execute("""INSERT INTO purchase_orders(company_id, dealer_id, order_date)
-                          VALUES(%s,%s,%s)""", (company_id, dealer_id, order_date))
+        cursor.execute("""INSERT INTO purchase_orders(company_id, supplier_id, order_date)
+                          VALUES(%s,%s,%s)""", (company_id, supplier_id, order_date))
         order_id = cursor.lastrowid
 
         for item in items:
@@ -68,9 +68,9 @@ def create_order(company_id, dealer_id, order_date, items):
 
 
 def get_orders(company_id):
-    query = """SELECT o.order_id, o.dealer_id, o.order_date, o.status, o.bill_number,
+    query = """SELECT o.order_id, o.supplier_id, o.order_date, o.status, o.bill_number,
                       d.company_name, d.phone
-               FROM purchase_orders o JOIN dealers d ON d.dealer_id = o.dealer_id
+               FROM purchase_orders o JOIN suppliers d ON d.supplier_id = o.supplier_id
                WHERE o.company_id=%s ORDER BY o.order_id DESC"""
     return _fetch_all(query, (company_id,))
 

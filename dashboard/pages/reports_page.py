@@ -1,7 +1,7 @@
 ﻿import streamlit as st
 import pandas as pd
 
-from database import ( get_sales_orders, get_purchase_orders, get_products, get_dealers)
+from database import ( get_sales_orders, get_purchase_orders, get_products, get_suppliers)
 
 def reports_page(company_id):
     st.title("📊 Business Reports")
@@ -17,12 +17,12 @@ def reports_page(company_id):
     sales = get_sales_orders(company_id)
     purchases = get_purchase_orders(company_id)
     products = get_products(company_id)
-    dealers = get_dealers(company_id)
+    suppliers = get_suppliers(company_id)
 
     sales_df = pd.DataFrame(sales)
     purchase_df = pd.DataFrame(purchases)
     product_df = pd.DataFrame(products)
-    dealer_df = pd.DataFrame(dealers)
+    supplier_df = pd.DataFrame(suppliers)
    
     tab1, tab2, tab3, tab4 = st.tabs(["Sales Report", "Purchase Report", "Inventory Report", "Profit Report"])
 
@@ -114,19 +114,19 @@ def reports_page(company_id):
 
             st.subheader("Top Suppliers")
 
-            if "dealer_name" in purchase_df.columns:
-                dealer_purchase = (
-                    purchase_df.groupby("dealer_name")["total_amount"]
+            if "supplier_name" in purchase_df.columns:
+                supplier_purchase = (
+                    purchase_df.groupby("supplier_name")["total_amount"]
                     .sum()
                     .sort_values(ascending=False)
                 )
-                top_dealers = dealer_purchase.head(5).reset_index()
-                top_dealers.columns = ["Dealer", "Purchase Amount"]
-                top_dealers.insert(0, "S.No.", range(1, len(top_dealers) + 1))
+                top_suppliers = supplier_purchase.head(5).reset_index()
+                top_suppliers.columns = ["Supplier", "Purchase Amount"]
+                top_suppliers.insert(0, "S.No.", range(1, len(top_suppliers) + 1))
 
-                st.dataframe(top_dealers, use_container_width=True, hide_index=True)
+                st.dataframe(top_suppliers, use_container_width=True, hide_index=True)
             else:
-                st.info("Dealer information not available.")
+                st.info("Supplier information not available.")
 
 
     with tab3:
@@ -286,4 +286,3 @@ def reports_page(company_id):
 
             else:
                 st.info("Product information not available.")
-

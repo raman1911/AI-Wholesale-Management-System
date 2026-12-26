@@ -2,12 +2,10 @@ import time
 
 from streamlit_autorefresh import st_autorefresh
 
-
 def set_timed_success(st, key, message):
     st.session_state[f"{key}_success_message"] = message
     st.session_state[f"{key}_success_until"] = time.time() + 10
     st.rerun()
-
 
 def show_timed_success(st, key):
     expires_at = st.session_state.get(f"{key}_success_until", 0)
