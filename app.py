@@ -1,5 +1,5 @@
 import streamlit as st
-
+st.secrets.load_if_toml_exists()
 from authentication.login import login_page
 from authentication.registration import registration_page
 from dashboard.dashboard import dashboard_page

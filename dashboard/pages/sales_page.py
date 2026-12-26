@@ -1,3 +1,4 @@
+from utils.access import can
 from datetime import date
 
 import streamlit as st
@@ -27,11 +28,11 @@ def sales_page(company_id):
         st.error("Could not set up the sales tables. Check the database connection.")
         return
 
-    tab1, tab2 = st.tabs(["New Sale", "Bills & Payments"])
-    with tab1:
-        new_sale(company_id)
-    with tab2:
-        bills_and_payments(company_id)
+    views = [(title, show) for title, action, show in (("New Sale", "New sale", new_sale), ("Bills & Payments", "View", bills_and_payments))
+             if can("Sales", action)]
+    for tab, (_, show) in zip(st.tabs([title for title, _ in views]), views):
+        with tab:
+            show(company_id)
 
 
 def invoice_button(company_id, bill, place):
@@ -268,7 +269,9 @@ def bill_popup(company_id, bill):
         st.dataframe([{"Sr No": n + 1, "Amount": float(x["amount"]), "Mode": x["mode"], "Date": str(x["paid_date"])}
                       for n, x in enumerate(payments)], hide_index=True)
 
-    if bill["left"] > 0:
+    if bill["left"] > 0 and not can("Sales", "Payments"):
+        st.info("You do not have access to add payments.")
+    elif bill["left"] > 0:
         parts, amount = split_payment(st, f"receive_{number}_{bill['paid']}")
         if st.button("Add Payment", key=f"receive_add_{number}"):
             if not 0 < amount <= bill["left"]:

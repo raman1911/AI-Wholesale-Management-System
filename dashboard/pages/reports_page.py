@@ -1,288 +1,103 @@
-﻿import streamlit as st
-import pandas as pd
+﻿import csv
+from datetime import date
+from io import StringIO
 
-from database import ( get_sales_orders, get_purchase_orders, get_products, get_suppliers)
+import altair as alt
+import streamlit as st
+
+from database.auth_db import get_company_details
+from database.report_db import create_report_table, save_report, list_reports, get_report_pdf
+from utils.report import build_report, report_pdf, summary_rows
+
+
+def bars(rows, title):
+    st.markdown(f"##### {title}")
+    if not rows:
+        st.caption("No data.")
+        return
+    chart = alt.Chart(alt.Data(values=[{"name": k, "amount": v} for k, v in rows])).mark_bar().encode(
+        x=alt.X("amount:Q", title="₹"), y=alt.Y("name:N", sort="-x", title=None), tooltip=["name:N", "amount:Q"])
+    st.altair_chart(chart, use_container_width=True)
+
+
+def donut(rows, title):
+    st.markdown(f"##### {title}")
+    if not rows:
+        st.caption("No data.")
+        return
+    chart = alt.Chart(alt.Data(values=[{"name": k, "amount": v} for k, v in rows])).mark_arc(innerRadius=60).encode(
+        theta="amount:Q", color=alt.Color("name:N", title=None), tooltip=["name:N", "amount:Q"])
+    st.altair_chart(chart, use_container_width=True)
+
 
 def reports_page(company_id):
     st.title("📊 Business Reports")
-    st.caption("Detailed sales, purchase, inventory and profit analysis")
-
-    user = st.session_state.get("user")
-    company_id = user.get("company_id") if user else None
-
-    if not company_id:
-        st.warning("Company context missing. Please login again.")
-        return
-
-    sales = get_sales_orders(company_id)
-    purchases = get_purchase_orders(company_id)
-    products = get_products(company_id)
-    suppliers = get_suppliers(company_id)
-
-    sales_df = pd.DataFrame(sales)
-    purchase_df = pd.DataFrame(purchases)
-    product_df = pd.DataFrame(products)
-    supplier_df = pd.DataFrame(suppliers)
-   
-    tab1, tab2, tab3, tab4 = st.tabs(["Sales Report", "Purchase Report", "Inventory Report", "Profit Report"])
+    create_report_table()
+    tab1, tab2 = st.tabs(["Report", "Saved Reports"])
 
     with tab1:
-        st.subheader("Sales Report")
+        col1, col2 = st.columns(2)
+        kind = col1.radio("Report type", ["Daily", "Monthly", "Annual"], index=1, horizontal=True)
+        day = col2.date_input("Any date inside the period", date.today())
+        data = build_report(company_id, kind, day)
+        st.subheader(data["title"])
 
-        if sales_df.empty:
-            st.info("No sales data available.")
+        for column, (name, value) in zip(st.columns(4), data["now"].items()):
+            old = data["before"][name]
+            change = f"{(value - old) / abs(old) * 100:+.1f}%" if old else None
+            column.metric(name, value if name == "Bills" else f"₹{value:,.0f}", change)
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Stock value", f"₹{data['stock_value']:,.0f}")
+        col2.metric("To collect (all dates)", f"₹{data['to_collect']:,.0f}")
+        col3.metric("To pay (all dates)", f"₹{data['to_pay']:,.0f}")
 
+        st.markdown("##### Findings and recommendations")
+        st.info("\n".join(f"{n}. {note}" for n, note in enumerate(data["notes"], start=1)))
+
+        st.markdown("##### Sales trend")
+        if data["trend"]:
+            st.bar_chart([{"Date": k, "Sales": v} for k, v in data["trend"]], x="Date", y="Sales")
         else:
-            total_revenue = (sales_df["total_amount"].sum())
-            total_quantity = (sales_df["quantity"].sum())
-            total_orders = len(sales_df)
-            average_order = (total_revenue / total_orders if total_orders > 0 else 0)
+            st.caption("No data.")
+        col1, col2 = st.columns(2)
+        with col1:
+            bars(data["products"], "Top products")
+            bars(data["customers"], "Top customers")
+            bars(data["suppliers"], "Purchases by supplier")
+        with col2:
+            donut(data["categories"], "Sales by category")
+            donut(data["modes"], "Money received by mode")
+        if data["low"]:
+            st.markdown("##### Reorder list")
+            st.dataframe([{"Sr No": n, "Product": p["product_name"], "Stock": p["stock_quantity"],
+                           "Minimum": p["minimum_stock"]} for n, p in enumerate(data["low"], start=1)],
+                         hide_index=True)
 
-            col1, col2, col3, col4 = st.columns(4)
+        sheet = StringIO()
+        writer = csv.writer(sheet)
+        writer.writerow([data["title"]])
+        writer.writerows([list(summary_rows(data)[0])] + [list(r.values()) for r in summary_rows(data)])
+        for key in ("products", "categories", "customers", "modes", "suppliers"):
+            writer.writerows([[], [key.title(), "Amount"]] + [list(r) for r in data[key]])
 
-            with col1:
-                st.metric("Total Revenue", f"₹ {total_revenue:,.2f}")
-
-            with col2:
-                st.metric("Items Sold", total_quantity)
-
-            with col3:
-                st.metric("Total Orders", total_orders)
-
-            with col4:
-                st.metric("Avg Order Value", f"₹ {average_order:,.2f}")
-
-            st.divider()
-
-            st.subheader("Product Wise Sales")
-
-            product_sales = (
-                sales_df.groupby("product_name") ["quantity"].sum().sort_values(ascending=False)
-            )
-
-            st.bar_chart( product_sales)
-
-            st.divider()
-
-            st.subheader("Top Selling Products")
-
-            top_products = (product_sales.head(5).reset_index())
-            top_products.columns = ["Product", "Quantity Sold"]
-            top_products.insert(0, "S.No.", range(1, len(top_products) + 1))
-
-            st.dataframe(top_products, use_container_width=True, hide_index=True)
-
+        pdf = report_pdf(get_company_details(company_id) or {}, data)
+        name = data["title"].replace(" ", "_")
+        col1, col2, col3 = st.columns(3)
+        col1.download_button("⬇️ Download PDF", pdf, f"{name}.pdf", "application/pdf", on_click="ignore")
+        col2.download_button("⬇️ Download Excel (CSV)", sheet.getvalue().encode("utf-8-sig"), f"{name}.csv",
+                             "text/csv", on_click="ignore")
+        if col3.button("💾 Save in app"):
+            if save_report(company_id, data["title"], st.session_state.user["username"], pdf):
+                st.success("Report saved.")
+            else:
+                st.error("Could not save the report.")
 
     with tab2:
-        st.subheader("Purchase Report")
-
-        if purchase_df.empty:
-            st.info("No purchase data available.")
-
-        else:
-            total_purchase = (purchase_df["total_amount"].sum())
-            total_quantity = (purchase_df["quantity"].sum())
-            total_orders = len(purchase_df)
-            average_purchase = (total_purchase / total_orders if total_orders > 0 else 0)
-
-            col1, col2, col3, col4 = st.columns(4)
-
-            with col1:
-                st.metric("Total Purchase", f"₹ {total_purchase:,.2f}")
-
-            with col2:
-                st.metric("Items Purchased", total_quantity)
-
-            with col3:
-                st.metric("Purchase Orders", total_orders)
-
-            with col4:
-                st.metric("Avg Purchase Value", f"₹ {average_purchase:,.2f}")
-
-            st.divider()
-            
-            st.subheader("Product Wise Purchase")
-
-            if "product_name" in purchase_df.columns:
-                product_purchase = (purchase_df.groupby("product_name") ["quantity"].sum().sort_values(ascending=False))
-                st.bar_chart(product_purchase)
-
-            else:
-                st.warning("Product information not available.")
-
-            st.divider()
-
-            st.subheader("Top Suppliers")
-
-            if "supplier_name" in purchase_df.columns:
-                supplier_purchase = (
-                    purchase_df.groupby("supplier_name")["total_amount"]
-                    .sum()
-                    .sort_values(ascending=False)
-                )
-                top_suppliers = supplier_purchase.head(5).reset_index()
-                top_suppliers.columns = ["Supplier", "Purchase Amount"]
-                top_suppliers.insert(0, "S.No.", range(1, len(top_suppliers) + 1))
-
-                st.dataframe(top_suppliers, use_container_width=True, hide_index=True)
-            else:
-                st.info("Supplier information not available.")
-
-
-    with tab3:
-        st.subheader("Inventory Intelligence")
-
-        if product_df.empty:
-            st.info("No product data available.")
-
-        else:
-            total_products = len(product_df)
-            total_stock = (product_df["stock_quantity"].sum())
-            low_stock = product_df[product_df["stock_quantity"] <= product_df["minimum_stock"]]
-            out_of_stock = product_df[product_df["stock_quantity"] <= 0]
-
-            health_score = 100
-            health_score -= (len(low_stock) * 5)
-            health_score -= (len(out_of_stock) * 10)
-
-            if health_score < 0:
-                health_score = 0
-
-            col1, col2, col3 = st.columns(3)
-
-            with col1:
-                st.metric("Total Products", total_products)
-
-            with col2:
-                st.metric("Stock Units", total_stock)
-
-            with col3:
-                st.metric("Inventory Health", f"{health_score}%")
-
-            st.divider()
-
-            st.subheader("Inventory Recommendations")
-
-            if len(out_of_stock) > 0:
-                st.error(f"""Alert: {len(out_of_stock)} products are out of stock. Immediate restocking is recommended.""")
-
-            elif len(low_stock) > 0:
-                st.warning(f"""Alert: {len(low_stock)} products have low stock. Consider placing purchase orders soon.""")
-
-            else:
-                st.success("""Analysis: Inventory level is healthy. No immediate action required.""")
-
-            st.divider()
-
-            st.subheader("Stock Risk Detection")
-
-            if not low_stock.empty:
-                low_stock_table = low_stock[["product_name", "stock_quantity", "minimum_stock"]].copy()
-                low_stock_table.insert(0, "S.No.", range(1, len(low_stock_table) + 1))
-                st.dataframe(low_stock_table, use_container_width=True, hide_index=True)
-
-            else:
-                st.success("No risky products detected.")
-
-            st.divider()
-
-            st.subheader("Stock Distribution")
-
-            stock_chart = (product_df.set_index("product_name")["stock_quantity"])
-
-            st.bar_chart(stock_chart)
-
-    with tab4:
-        st.subheader("Profit Analysis")
-
-        if sales_df.empty or purchase_df.empty:
-            st.info("Need sales and purchase data for profit analysis.")
-
-        else:
-            total_revenue = (sales_df["total_amount"].sum())
-            total_cost = (purchase_df["total_amount"].sum())
-            profit = (total_revenue - total_cost)
-
-            profit_margin = 0
-
-            if total_revenue > 0:
-                profit_margin = (profit / total_revenue) * 100
-
-            col1, col2, col3 = st.columns(3)
-
-            with col1:
-                st.metric("Revenue", f"₹ {total_revenue:,.2f}")
-
-            with col2:
-                st.metric("Purchase Cost", f"₹ {total_cost:,.2f}")
-
-            with col3:
-                st.metric("Profit", f"₹ {profit:,.2f}")
-
-            col4, col5 = st.columns(2)
-
-            with col4:
-                st.metric("Profit Margin", f"{profit_margin:.2f}%")
-
-            with col5:
-                if profit_margin >= 30:
-                    status = "Excellent"
-
-                elif profit_margin >= 10:
-                    status = "Good"
-
-                else:
-                    status = "Needs Improvement"
-
-                st.metric("Business Status", status)
-
-            st.divider()
-
-            st.subheader("Profit Recommendations")
-
-            if profit < 0:
-                st.error(
-                    """
-                    Alert:
-                    Business is running in loss.
-
-                    Suggestions:
-                    • Reduce unnecessary purchase cost
-                    • Review product pricing
-                    • Focus on high-margin products
-                    """
-                )
-
-            elif profit_margin < 10:
-                st.warning(
-                    """
-                    Suggestion:
-                    Profit margin is low.
-
-                    Consider:
-                    • Increasing selling price
-                    • Negotiating supplier prices
-                    • Promoting profitable products
-                    """
-                )
-
-            else:
-                st.success(
-                    """
-                    Analysis:
-                    Business profitability looks healthy.
-
-                    Continue monitoring growth trends.
-                    """
-                )
-
-            st.divider()
-
-            st.subheader("Product Revenue Analysis")
-
-            if "product_name" in sales_df.columns:
-                product_revenue = (sales_df.groupby("product_name")["total_amount"].sum().sort_values(ascending=False))
-                st.bar_chart(product_revenue)
-
-            else:
-                st.info("Product information not available.")
+        saved = list_reports(company_id)
+        if not saved:
+            st.info("No saved reports yet.")
+            return
+        choices = {f"{r['title']} (saved {r['saved_at']} by {r['saved_by']})": r for r in saved}
+        chosen = choices[st.selectbox("Saved report", list(choices))]
+        st.download_button("⬇️ Download saved report", get_report_pdf(company_id, chosen["report_id"]),
+                           f"report_{chosen['report_id']}.pdf", "application/pdf", on_click="ignore")

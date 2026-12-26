@@ -1,3 +1,4 @@
+from utils.access import can
 from database.purchases_db import get_bills
 from dashboard.pages.purchases_page import bill_popup
 from database.suppliers_db import get_owed
@@ -7,11 +8,11 @@ from utils.notifications import set_timed_success, show_timed_success
 
 
 def suppliers_page(company_id):
-    can_edit = st.session_state.user["role"] in ["Admin", "Manager"]
+    can_edit = can("Suppliers", "Edit") or can("Suppliers", "Delete")
 
     left, right = st.columns([4, 1])
     left.title("🤝 Suppliers")
-    if can_edit and right.button("➕ Add Supplier", type="primary"):
+    if can("Suppliers", "Add") and right.button("➕ Add Supplier", type="primary"):
         add_popup(company_id)
 
     show_timed_success(st, "supplier")
@@ -39,7 +40,7 @@ def suppliers_page(company_id):
                 if b["company_name"] == row["Supplier company"] and b["left"] > 0:
                     col1, col2 = st.columns([4, 1])
                     col1.write(f"Bill {b['bill_number']} ({b['bill_date']}): ₹{b['left']:,.2f} pending")
-                    if col2.button("💳 Pay Now", key=f"paynow_{b['supplier_id']}_{b['bill_number']}"):
+                    if can("Purchase", "Payments") and col2.button("💳 Pay Now", key=f"paynow_{b['supplier_id']}_{b['bill_number']}"):
                         bill_popup(company_id, b)
 
     # search and filter
@@ -76,9 +77,9 @@ def suppliers_page(company_id):
         if row[4].button("👁️", key=f"view_{key}"):
             view_popup(d)
         if can_edit:
-            if row[5].button("✏️", key=f"edit_{key}"):
+            if can("Suppliers", "Edit") and row[5].button("✏️", key=f"edit_{key}"):
                 edit_popup(company_id, d)
-            if row[6].button("🗑️", key=f"delete_{key}"):
+            if can("Suppliers", "Delete") and row[6].button("🗑️", key=f"delete_{key}"):
                 delete_popup(company_id, d)
 
 

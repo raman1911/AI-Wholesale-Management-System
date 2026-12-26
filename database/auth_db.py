@@ -119,7 +119,7 @@ def update_employee(company_id, user_id, data, password):
                   password=hash_password(password) if password else None)
     changes = ", ".join(f"{c}=%({c})s" for c in FIELDS)
     query = f"""UPDATE users SET {changes},
-                password=IF(%(role)s='Store Keeper', NULL, COALESCE(%(password)s, password))
+                password=COALESCE(%(password)s, password)
                 WHERE user_id=%(user_id)s AND company_id=%(company_id)s AND role <> 'Admin'"""
     return _execute_commit(query, values)
 

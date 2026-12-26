@@ -1,6 +1,7 @@
 import streamlit as st
 from datetime import date
 
+from dashboard.advisor import smart_advisor
 from database import get_products
 from database.auth_db import get_company_details
 from database.demand_prediction_db import save_demand_prediction
@@ -32,8 +33,11 @@ def business_analytics_page(company_id):
         product_name = product["product_name"]
         product_options[product_name] = product_id
 
-    tab1, tab2, tab3, tab4 = st.tabs(["Demand Prediction", "Sales Forecast", "Recommendations", "Stock Alerts"])
+    advisor, tab1, tab2, tab3, tab4 = st.tabs(["🚀 Smart Advisor", "Demand Prediction", "Sales Forecast", "Recommendations", "Stock Alerts"])
     
+    with advisor:
+        smart_advisor(company_id)
+
     with tab1:
         st.subheader("Product Demand Prediction")
         st.write("Predict the expected quantity of a product for a future date.")

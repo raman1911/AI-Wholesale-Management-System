@@ -1,3 +1,4 @@
+from utils.access import can
 import streamlit as st
 from database.products_db import (add_product, delete_product, get_products, update_product, product_is_used)
 from database.price_history_db import record_prices, get_price_history
@@ -27,11 +28,11 @@ def supplier_names(found):
 
 
 def products_page(company_id):
-    can_edit = st.session_state.user["role"] in ["Admin", "Manager"]
+    can_edit = can("Products", "Edit")
 
     left, right = st.columns([4, 1])
     left.title("📦 Products")
-    if can_edit and right.button("➕ Add Product", type="primary"):
+    if can("Products", "Add") and right.button("➕ Add Product", type="primary"):
         add_popup(company_id)
 
     message = st.session_state.pop("product_message", None)
@@ -44,7 +45,7 @@ def products_page(company_id):
     record_prices(company_id)    # saves a starting price for older products
     products = get_products(company_id)
 
-    can_order = st.session_state.user["role"] in ["Admin", "Purchase Person"]
+    can_order = can("Purchase", "New order")
     suppliers = get_suppliers(company_id)
     found = {p["product_id"]: sellers(p, suppliers) for p in products}
 
@@ -74,7 +75,9 @@ def products_page(company_id):
 
     titles = ["Product", "Sub Category", "Selling ₹", "Purchase ₹", "Stock", "Buy From",
               "View", "History", "Order", "Edit", "Delete"]
-    hidden = set() if can_edit else {"Purchase ₹", "Edit", "Delete"}
+    hidden = set() if can_edit else {"Purchase ₹", "Edit"}
+    if not can("Products", "Delete"):
+        hidden.add("Delete")
     if not can_order:
         hidden.add("Order")
     titles = [t for t in titles if t not in hidden]
@@ -105,7 +108,7 @@ def products_page(company_id):
             if row["Edit"].button("✏️", key=f"edit_{key}"):
                 st.session_state.pop(f"costs_{key}", None)
                 edit_popup(company_id, p)
-            if row["Delete"].button("🗑️", key=f"delete_{key}"):
+        if "Delete" in row and row["Delete"].button("🗑️", key=f"delete_{key}"):
                 delete_popup(company_id, p)
 
 

@@ -1,3 +1,4 @@
+from utils.access import can
 from datetime import date
 from urllib.parse import quote
 
@@ -26,13 +27,11 @@ def purchase_page(company_id):
         st.error("Could not set up the purchase tables. Check the database connection.")
         return
 
-    tab1, tab2, tab3 = st.tabs(["New Order", "Order History", "Bills & Payments"])
-    with tab1:
-        new_order(company_id)
-    with tab2:
-        order_history(company_id)
-    with tab3:
-        bills_and_payments(company_id)
+    views = [(title, show) for title, action, show in (("New Order", "New order", new_order), ("Order History", "Receive goods", order_history), ("Bills & Payments", "View", bills_and_payments))
+             if can("Purchase", action)]
+    for tab, (_, show) in zip(st.tabs([title for title, _ in views]), views):
+        with tab:
+            show(company_id)
 
 
 def order_items(company_id, order_id):
@@ -394,7 +393,9 @@ def bill_popup(company_id, bill):
         st.dataframe([{"Sr No": n + 1, "Amount": float(x["amount"]), "Mode": x["mode"] or "-", "Date": str(x["paid_date"])}
                       for n, x in enumerate(payments)], hide_index=True)
 
-    if bill["left"] > 0:
+    if bill["left"] > 0 and not can("Purchase", "Payments"):
+        st.info("You do not have access to add payments.")
+    elif bill["left"] > 0:
         key = f"{bill['supplier_id']}_{bill['bill_number']}_{bill['paid']}"
         parts, amount = split_payment(st, f"pay_{key}")
         if st.button("Add Payment"):
