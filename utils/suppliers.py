@@ -1,4 +1,5 @@
 """Which suppliers can we buy a product from?"""
+import json
 
 
 def clean(text):
@@ -10,8 +11,13 @@ def sellers(product, suppliers):
     """Only suppliers whose product names include this product."""
     name = clean(product["product_name"])
     return [s for s in suppliers
-            if name.strip() and any(n.strip() and (clean(n) in name or name in clean(n))
+            if name.strip() and any(clean(n) == name
                                     for n in (s["product_names"] or "").split(","))]
+
+
+def active(rows):
+    """Leaves out products or suppliers marked Inactive."""
+    return [row for row in rows if row.get("is_active") != 0]
 
 
 def size(product):
@@ -25,25 +31,45 @@ def label(product):
     return f"{product['product_name']} ({pack})" if pack else product["product_name"]
 
 
-def size_problem(products, name, quantity, unit, purchase, selling, skip_id=None):
-    """Same name needs a different size, and a bigger pack needs higher prices."""
-    def base(q, u):
-        u = (u or "").lower()
-        return float(q or 0) * (1000 if u in ("kg", "l") else 1), {"kg": "g", "l": "ml"}.get(u, u)
+def base_size(product):
+    """Pack size in the smallest unit, so 1 kg and 1000 g compare as equal."""
+    unit = (product.get("unit") or "").strip().lower()
+    quantity = float(product.get("unit_quantity") or 0) * (1000 if unit in ("kg", "l") else 1)
+    return quantity, {"kg": "g", "l": "ml"}.get(unit, unit)
 
-    mine, kind = base(quantity, unit)
+
+def kind_of(product):
+    """Everything except the pack size that tells one product from another."""
+    specs = json.loads(product.get("specifications") or "{}")
+    return (clean(product.get("product_name")), clean(product.get("brand")),
+            clean(product.get("package_type")), int(product.get("units_per_pack") or 0),
+            tuple(sorted((clean(name), clean(str(value))) for name, value in specs.items())))
+
+
+def identity(product):
+    """Two products with the same identity are the same product."""
+    return kind_of(product), base_size(product)
+
+
+def find_duplicate(products, new, skip_id=None):
+    """The saved product that matches the new one, or None."""
+    wanted = identity(new)
+    return next((p for p in products if p["product_id"] != skip_id and identity(p) == wanted), None)
+
+
+def size_problem(products, new, purchase, selling, skip_id=None):
+    """A bigger pack of the same product needs higher prices, a smaller pack lower prices."""
+    mine, unit = base_size(new)
     for p in products:
-        if p["product_id"] == skip_id or p["product_name"].strip().lower() != name.lower():
+        if p["product_id"] == skip_id or kind_of(p) != kind_of(new):
             continue
-        other, other_kind = base(p.get("unit_quantity"), p.get("unit"))
+        other, other_unit = base_size(p)
         if not mine or not other:
-            return "Products with the same name need a unit quantity (edit the old one first)."
-        if kind != other_kind:
+            return "The same product in another size needs a pack size (edit the old one first)."
+        if unit != other_unit or mine == other:
             continue
-        if mine == other:
-            return f"{name} of this size already exists."
-        for new, old, word in ((purchase, p["purchase_price"], "Purchase"), (selling, p["selling_price"], "Selling")):
+        for price, old, word in ((purchase, p["purchase_price"], "Purchase"), (selling, p["selling_price"], "Selling")):
             old = float(old or 0)
-            if new and old and (new - old) * (mine - other) <= 0:
+            if price and old and (price - old) * (mine - other) <= 0:
                 return f"{word} price must be {'more' if mine > other else 'less'} than ₹{old:,.2f} of the {size(p)} pack."
     return None

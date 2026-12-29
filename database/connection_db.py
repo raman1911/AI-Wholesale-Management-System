@@ -1,5 +1,6 @@
 import os
 import mysql.connector
+from mysql.connector import pooling
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -7,14 +8,18 @@ load_dotenv()
 REQUIRED_SETTINGS = ["DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME"]
 
 
+_pool = None     # open connections are reused, which is much faster than reconnecting
+
+
 def connect_db():
+    global _pool
     missing = [name for name in REQUIRED_SETTINGS if os.getenv(name) is None]
     if missing:
         print(f"Database Config Error: missing in .env -> {', '.join(missing)}")
         return None
 
     try:
-        return mysql.connector.connect(
+        config = dict(
             host=os.getenv("DB_HOST"),
             user=os.getenv("DB_USER"),
             password=os.getenv("DB_PASSWORD"),
@@ -23,6 +28,12 @@ def connect_db():
             connect_timeout=5,
             use_pure=True,
         )
+        if _pool is None:
+            _pool = pooling.MySQLConnectionPool(pool_name="swm", pool_size=5, **config)
+        try:
+            return _pool.get_connection()       # close() hands it back to the pool
+        except pooling.PoolError:               # all busy, so open one extra
+            return mysql.connector.connect(**config)
 
     except (mysql.connector.Error, ValueError) as error:
         print(f"Database Connection Error: {error}")

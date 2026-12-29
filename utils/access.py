@@ -2,20 +2,25 @@
 import streamlit as st
 
 PAGE_ACTIONS = {
-    "Home": ["View"], "Products": ["View", "Add", "Edit", "Delete"],
+    "Home": ["View"], "Warehouse": ["View", "Edit"], "Categories & Units": ["View", "Edit"],
+    "Products": ["View", "Add", "Edit", "Delete"],
     "Suppliers": ["View", "Add", "Edit", "Delete"],
     "Purchase": ["View", "New order", "Receive goods", "Payments"],
-    "Sales": ["View", "New sale", "Payments"],
+    "Sales": ["View", "New sale", "Payments", "Cancel bill"],
+    "Capital & Expenses": ["View", "Add", "Edit", "Delete"],
+    "Customers": ["View", "Add", "Edit", "Delete"],
     "Reports": ["View"], "Business Analytics": ["View"],
+    # account rights: only the owner can grant these
+    "Company Settings": ["View"], "Deactivate Account": ["View"],
 }
 
 # used until the owner chooses access for an employee
 ROLE_DEFAULTS = {
-    "Manager": {p: PAGE_ACTIONS[p] for p in ("Home", "Products", "Suppliers", "Reports", "Business Analytics")},
-    "Sales Person": {"Home": ["View"], "Products": ["View"], "Sales": PAGE_ACTIONS["Sales"]},
+    "Manager": {p: PAGE_ACTIONS[p] for p in ("Home", "Warehouse", "Categories & Units", "Products", "Suppliers", "Reports", "Business Analytics")},
+    "Sales Person": {"Home": ["View"], "Products": ["View"], "Sales": ["View", "New sale", "Payments"]},
     "Purchase Person": {"Home": ["View"], "Products": ["View"], "Suppliers": ["View"],
                         "Purchase": PAGE_ACTIONS["Purchase"]},
-    "Store Keeper": {"Home": ["View"], "Products": ["View"]},
+    "Store Keeper": {"Home": ["View"], "Warehouse": ["View"], "Products": ["View"]},
 }
 
 

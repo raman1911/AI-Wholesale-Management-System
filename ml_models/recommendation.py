@@ -1,6 +1,6 @@
 import pandas as pd
 from database.sales_db import get_sales_data_for_ml
-from database.products_db import get_products
+from database.inventory_db import get_products
 
 def prepare_sales_analysis(company_id):
     df = get_sales_data_for_ml(company_id)

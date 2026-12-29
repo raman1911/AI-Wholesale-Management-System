@@ -1,0 +1,100 @@
+"""Alerts built from saved records, with read marks and preferences for each user."""
+from datetime import date, datetime, timedelta
+
+from .billing_db import entries
+from .utils_db import _execute_commit, _fetch_all
+
+CATEGORIES = ["Low stock", "Out of stock", "Customer payment", "Supplier payment", "Purchase order",
+              "Goods receiving", "Sales return", "Purchase return", "Expiry", "Payment success"]
+ADMIN_CATEGORIES = ["Employee", "Security"]
+
+
+def _alert(key, category, priority, message, day=None):
+    return {"key": key, "Category": category, "Priority": priority, "Message": message,
+            "Date": str(day or date.today())[:10]}
+
+
+def alerts(company_id, admin):
+    c = (company_id,)
+    today, week = date.today(), date.today() - timedelta(days=7)
+    since = (company_id, week)
+    out = []
+    for p in _fetch_all("""SELECT product_id, product_name, stock_quantity FROM products WHERE company_id=%s
+                           AND is_active=1 AND (stock_quantity<=0 OR stock_quantity<=minimum_stock)""", c):
+        empty = p["stock_quantity"] <= 0
+        out.append(_alert(f"{'out' if empty else 'low'}:{p['product_id']}",
+                          "Out of stock" if empty else "Low stock", "Critical" if empty else "Warning",
+                          f"{p['product_name']}: {p['stock_quantity']} left"))
+
+    suppliers = {r["supplier_id"]: r["company_name"] for r in
+                 _fetch_all("SELECT supplier_id, company_name FROM suppliers WHERE company_id=%s", c)}
+    customers = {r["bill_number"]: r["customer_name"] for r in
+                 _fetch_all("SELECT bill_number, customer_name FROM sales WHERE company_id=%s", c)}
+    for kind, category, verb in (("sale", "Customer payment", "Collect"), ("purchase", "Supplier payment", "Pay")):
+        for (party, bill), left in entries(company_id, kind).groupby(["party", "bill"]).amount.sum().round(2).items():
+            if left > 0:
+                name = customers.get(bill) if kind == "sale" else suppliers.get(party)
+                out.append(_alert(f"due:{kind}:{party}:{bill}", category, "Warning",
+                                  f"{verb} ₹{left:,.2f}: {name or 'Unknown'}, bill {bill}"))
+
+    for o in _fetch_all("""SELECT order_id, status, order_date FROM purchase_orders WHERE company_id=%s
+                           AND (status='Waiting' OR order_date>=%s)""", since):
+        out.append(_alert(f"order:{o['order_id']}:{o['status']}", "Purchase order", "Info",
+                          f"Order {o['order_id']} is {o['status'].lower()}", o["order_date"]))
+    for r in _fetch_all("""SELECT supplier_id, bill_number, MAX(created_at) AS at FROM purchases
+                           WHERE company_id=%s AND created_at>=%s GROUP BY supplier_id, bill_number""", since):
+        out.append(_alert(f"goods:{r['supplier_id']}:{r['bill_number']}", "Goods receiving", "Info",
+                          f"Goods received from {suppliers.get(r['supplier_id'], 'supplier')}, "
+                          f"bill {r['bill_number']}", r["at"]))
+    for r in _fetch_all("""SELECT return_id, kind, bill_number, amount, return_date FROM returns
+                           WHERE company_id=%s AND return_date>=%s""", since):
+        out.append(_alert(f"return:{r['return_id']}", "Sales return" if r["kind"] == "sale" else "Purchase return",
+                          "Info", f"₹{r['amount']:,.2f} returned on bill {r['bill_number']}", r["return_date"]))
+
+    for b in _fetch_all("""SELECT batch_id, batch_no, expiry_date, bill_number FROM product_batches b
+            WHERE company_id=%s AND expiry_date<=%s AND quantity > COALESCE((SELECT SUM(u.quantity)
+            FROM batch_uses u WHERE u.company_id=b.company_id AND u.batch_id=b.batch_id), 0)""",
+                        (company_id, today + timedelta(days=30))):
+        gone = b["expiry_date"] < today
+        out.append(_alert(f"expiry:{b['batch_id']}:{int(gone)}", "Expiry", "Critical" if gone else "Warning",
+                          f"Batch {b['batch_no'] or '-'} (bill {b['bill_number']}) "
+                          f"{'expired' if gone else 'expires'} on {b['expiry_date']}", b["expiry_date"]))
+
+    for table, label in (("sale_payments", "received"), ("purchase_payments", "made")):
+        for r in _fetch_all(f"""SELECT payment_id, bill_number, amount, paid_date FROM {table}
+                                WHERE company_id=%s AND paid_date>=%s""", since):
+            out.append(_alert(f"paid:{table}:{r['payment_id']}", "Payment success", "Info",
+                              f"Payment of ₹{r['amount']:,.2f} {label}, bill {r['bill_number']}", r["paid_date"]))
+    if admin:
+        for r in _fetch_all("""SELECT l.log_id, l.changed_by, l.changed_at, u.username FROM employee_logs l
+                LEFT JOIN users u ON u.user_id=l.user_id WHERE l.company_id=%s AND l.changed_at>=%s""", since):
+            out.append(_alert(f"staff:{r['log_id']}", "Employee", "Info",
+                              f"Account of {r['username'] or 'a user'} changed by {r['changed_by']}", r["changed_at"]))
+        for r in _fetch_all("""SELECT log_id, username, created_at FROM login_history
+                WHERE company_id=%s AND event='Account locked' AND created_at>=%s""", since):
+            out.append(_alert(f"lock:{r['log_id']}", "Security", "Critical",
+                              f"Account locked: {r['username']}", r["created_at"]))
+    return out
+
+
+def read_keys(company_id, user_id):
+    return {r["alert_key"] for r in _fetch_all(
+        "SELECT alert_key FROM notification_reads WHERE company_id=%s AND user_id=%s", (company_id, user_id))}
+
+
+def mark(company_id, user_id, keys, read=True):
+    query = ("INSERT IGNORE INTO notification_reads(company_id, user_id, alert_key) VALUES(%s,%s,%s)" if read else
+             "DELETE FROM notification_reads WHERE company_id=%s AND user_id=%s AND alert_key=%s")
+    return all([_execute_commit(query, (company_id, user_id, key)) for key in keys])
+
+
+def hidden_categories(company_id, user_id):
+    return {r["category"] for r in _fetch_all(
+        "SELECT category FROM notification_hidden WHERE company_id=%s AND user_id=%s", (company_id, user_id))}
+
+
+def save_hidden(company_id, user_id, categories):
+    _execute_commit("DELETE FROM notification_hidden WHERE company_id=%s AND user_id=%s", (company_id, user_id))
+    for name in categories:
+        _execute_commit("INSERT INTO notification_hidden(company_id, user_id, category) VALUES(%s,%s,%s)",
+                        (company_id, user_id, name))

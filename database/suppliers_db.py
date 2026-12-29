@@ -1,11 +1,14 @@
-from .utils_db import _execute_commit, _fetch_all, _fetch_one
+"""Every query of the Suppliers page."""
+from .utils_db import _execute_commit, _fetch_all, _fetch_one, actor
+
 
 def supplier_exists(company_id, company_name):
     query = """SELECT supplier_id FROM suppliers WHERE company_id=%s AND company_name=%s"""
     return _fetch_one(query, (company_id, company_name))
 
+
 def get_suppliers(company_id, search=None):
-    query = """SELECT supplier_id, company_name, supplier_name, phone, email, gst_number, address, city, state, category, product_names, brand_name FROM suppliers WHERE company_id=%s"""
+    query = """SELECT * FROM suppliers WHERE company_id=%s"""
 
     params = [company_id]
 
@@ -18,54 +21,59 @@ def get_suppliers(company_id, search=None):
     query += """ ORDER BY company_name ASC"""
     return _fetch_all(query, params)
 
-def get_supplier_by_id(company_id, supplier_id):
-    query = """SELECT supplier_id, company_name, supplier_name, phone, email, gst_number, address, city, state, category, product_names, brand_name FROM suppliers WHERE company_id=%s AND supplier_id=%s"""
-    return _fetch_one(query, (company_id, supplier_id))
 
-def add_supplier(company_id, company_name, supplier_name, phone, email, gst_number, address, city, state, category, product_names, brand_name=""):
-    if supplier_exists(company_id, company_name):
-        return False
-
-    query = """INSERT INTO suppliers(company_id, company_name, supplier_name, phone, email, gst_number, address, city, state, category, product_names, brand_name) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
-    return _execute_commit(query, (company_id, company_name, supplier_name, phone, email, gst_number, address, city, state, category, product_names, brand_name), fetch_lastrow=True)
-
-def update_supplier(supplier_id, company_id, company_name, supplier_name, phone, email, gst_number, address, city, state, category, product_names, brand_name=""):
-    existing = supplier_exists(company_id, company_name)
+def save_supplier(company_id, data, supplier_id=None):
+    """Adds a supplier, or updates it when supplier_id is given."""
+    existing = supplier_exists(company_id, data["company_name"])
     if existing and existing["supplier_id"] != supplier_id:
         return False
 
-    query = """ UPDATE suppliers
-    SET company_name=%s, supplier_name=%s, phone=%s, email=%s, gst_number=%s, address=%s, city=%s, state=%s, category=%s, product_names=%s, brand_name=%s
-    WHERE supplier_id=%s AND company_id=%s
-    """
-    return _execute_commit(query, (company_name, supplier_name, phone, email, gst_number, address, city, state, category, product_names, brand_name, supplier_id, company_id))
+    if supplier_id:
+        data = {**data, "updated_by": actor()}
+        changes = ", ".join(f"{column}=%s" for column in data)
+        return _execute_commit(f"UPDATE suppliers SET {changes} WHERE supplier_id=%s AND company_id=%s",
+                               (*data.values(), supplier_id, company_id))
 
-def delete_supplier(supplier_id, company_id):
-    query = """ DELETE FROM suppliers WHERE supplier_id=%s AND company_id=%s"""
-    return _execute_commit(query, (supplier_id, company_id))
-
-
-def supplier_has_purchases(company_id, company_name):
-    """True if there are one or more purchases or waiting orders for this company name."""
-    for table, extra in (("purchases", ""), ("purchase_orders", "AND t.status='Waiting'")):
-        query = f"""SELECT COUNT(*) AS total FROM {table} t
-                    JOIN suppliers s ON s.supplier_id = t.supplier_id
-                    WHERE s.company_id=%s AND s.company_name=%s {extra}"""
-        row = _fetch_one(query, (company_id, company_name))
-        if row is None or row["total"] > 0:      # if the check fails, do not delete
-            return True
-    return False
+    data = {**data, "created_by": actor()}
+    columns = ", ".join(["company_id", *data])
+    places = ", ".join(["%s"] * (len(data) + 1))
+    return _execute_commit(f"INSERT INTO suppliers({columns}) VALUES({places})", (company_id, *data.values()))
 
 
-def get_owed(company_id):
-    """What we still have to pay each supplier: {supplier_id: amount}."""
-    owed = {}
-    for query, sign in (("SELECT supplier_id, SUM(total_amount) AS amount FROM purchases WHERE company_id=%s GROUP BY supplier_id", 1),
-                        ("SELECT supplier_id, SUM(amount) AS amount FROM purchase_payments WHERE company_id=%s GROUP BY supplier_id", -1)):
-        for row in _fetch_all(query, (company_id,)):
-            owed[row["supplier_id"]] = owed.get(row["supplier_id"], 0) + sign * float(row["amount"] or 0)
-    rows = _fetch_all("""SELECT party_id, SUM(COALESCE(delivery,0)+COALESCE(gst,0)-COALESCE(discount,0)) AS amount FROM bill_charges
-                         WHERE company_id=%s AND kind='purchase' GROUP BY party_id""", (company_id,))
-    for row in rows:
-        owed[row["party_id"]] = owed.get(row["party_id"], 0) + float(row["amount"] or 0)
-    return owed
+def search_suppliers(company_id, text):
+    return _fetch_all("""SELECT company_name, supplier_name, phone FROM suppliers
+                         WHERE company_id=%s AND company_name LIKE %s LIMIT 20""", (company_id, f"%{text}%"))
+
+
+def supplier_purchases(company_id, supplier_id):
+    return _fetch_all("""SELECT t.purchase_date, t.bill_number, p.product_name, t.quantity, t.purchase_price,
+                                t.total_amount
+                         FROM purchases t LEFT JOIN products p ON p.product_id=t.product_id
+                         WHERE t.company_id=%s AND t.supplier_id=%s ORDER BY t.purchase_date DESC""",
+                      (company_id, supplier_id))
+
+
+def supplier_payments(company_id, supplier_id):
+    return _fetch_all("""SELECT paid_date, bill_number, mode, amount FROM purchase_payments
+                         WHERE company_id=%s AND supplier_id=%s ORDER BY paid_date DESC""",
+                      (company_id, supplier_id))
+
+
+def supplier_returns(company_id, supplier_id):
+    return _fetch_all("""SELECT r.return_id, r.return_date, r.bill_number, p.product_name, r.quantity, r.amount,
+                                r.reason
+                         FROM returns r LEFT JOIN products p ON p.product_id=r.product_id
+                         WHERE r.company_id=%s AND r.kind='purchase' AND r.party_id=%s
+                         ORDER BY r.return_id DESC""", (company_id, supplier_id))
+
+
+def supplier_price_history(company_id, supplier_id):
+    return _fetch_all("""SELECT x.day, p.product_name, x.purchase_price FROM (
+                             SELECT product_id, purchase_price, price_date AS day FROM supplier_prices
+                             WHERE company_id=%s AND supplier_id=%s
+                             UNION ALL
+                             SELECT product_id, purchase_price, purchase_date FROM purchases
+                             WHERE company_id=%s AND supplier_id=%s) x
+                         JOIN products p ON p.product_id=x.product_id
+                         WHERE x.purchase_price > 0 ORDER BY x.day DESC""",
+                      (company_id, supplier_id, company_id, supplier_id))

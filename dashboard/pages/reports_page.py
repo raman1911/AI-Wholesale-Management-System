@@ -6,8 +6,13 @@ import altair as alt
 import streamlit as st
 
 from database.auth_db import get_company_details
-from database.report_db import create_report_table, save_report, list_reports, get_report_pdf
+from database.report_db import save_report, list_reports, get_report_pdf
 from utils.report import build_report, report_pdf, summary_rows
+from utils.dashboard_charts import header
+from utils.dashboard_charts import kpi_cards
+from utils.dashboard_charts import short_money
+from database.billing_db import query_value
+from database.inventory_db import stock_counts
 
 
 def bars(rows, title):
@@ -30,9 +35,7 @@ def donut(rows, title):
     st.altair_chart(chart, use_container_width=True)
 
 
-def reports_page(company_id):
-    st.title("📊 Business Reports")
-    create_report_table()
+def reports_page_content(company_id):
     tab1, tab2 = st.tabs(["Report", "Saved Reports"])
 
     with tab1:
@@ -101,3 +104,16 @@ def reports_page(company_id):
         chosen = choices[st.selectbox("Saved report", list(choices))]
         st.download_button("⬇️ Download saved report", get_report_pdf(company_id, chosen["report_id"]),
                            f"report_{chosen['report_id']}.pdf", "application/pdf", on_click="ignore")
+
+
+def summary_cards(company_id):
+    return [("Sales total", short_money(query_value("SELECT SUM(total_amount) AS n FROM sales WHERE company_id=%s", company_id))),
+            ("Purchase total", short_money(query_value("SELECT SUM(total_amount) AS n FROM purchases WHERE company_id=%s",
+                                         company_id))),
+            ("Inventory value", short_money(float(stock_counts(company_id)["value"] or 0)))]
+
+
+def reports_page(company_id):
+    header(company_id, "Reports", "Date-filtered operational and financial reports.")
+    kpi_cards(summary_cards(company_id))
+    reports_page_content(company_id)

@@ -4,31 +4,47 @@ from datetime import date
 import streamlit as st
 
 from database import get_products
+from database import customers_db
+from database.inventory_db import get_customer_prices
+from utils.pricing import price_for
+from services.bill_service import cancel_bill, cancelled
+from utils.refunds import refund_box
 from database.auth_db import get_company_details
-from database.sales_db import add_sales_order
-from database.sale_bills_db import (create_sale_tables, get_sale_bills, get_sale_items,
-                                    get_sale_payments, add_sale_payment)
+from services.sales_service import complete_sale, add_payments
+from utils.numbers import show_quantity
+from database.sale_bills_db import get_sale_bills, get_sale_items, get_sale_payments
 from utils.sales_invoice import sales_invoice_pdf
 from utils.payments import split_payment
 from utils.invoice import screen_rows
-from database.extras_db import create_extra_tables, save_charges
-from utils.suppliers import label as pack_label
+from utils.suppliers import label as pack_label, active
+from utils.returns import return_entry, return_history
+from database.purchases_db import get_return_lines
+from utils.dashboard_charts import header
+from utils.dashboard_charts import kpi_cards
+from utils.dashboard_charts import short_money
+from utils.dashboard_charts import ledger
+from database.billing_db import entries
+from database.billing_db import query_value
+from database.billing_db import period_total
+from database.billing_db import dues
+import pandas as pd
+from database.utils_db import _fetch_all
+from database.stock_db import active_warehouses, open_batches, stock_serials
+from utils.gst import RATES, line_taxes
+from utils.inventory_ui import warehouse_box
+from utils.payments import manage_methods
 
-CUSTOMER_TYPES = ["Shopkeeper", "Local customer", "Wholesaler", "Other"]
-MODES = ["Cash", "UPI", "Card", "Bank transfer", "Cheque"]
+CUSTOMER_TYPES = ["Wholesaler", "Shopkeeper", "Direct customer"]
 
 
-def sales_page(company_id):
-    st.title("💰 Sales")
+def sales_page_content(company_id):
     message = st.session_state.pop("sale_message", None)
     if message:
         st.toast(message, icon="✅")
 
-    if not (create_sale_tables() and create_extra_tables()):
-        st.error("Could not set up the sales tables. Check the database connection.")
-        return
-
-    views = [(title, show) for title, action, show in (("New Sale", "New sale", new_sale), ("Bills & Payments", "View", bills_and_payments))
+    views = [(title, show) for title, action, show in (("New Sale", "New sale", new_sale), ("Bills & Payments", "View", bills_and_payments),
+                                                  ("Customer Return", "New sale", customer_return),
+                                                  ("Return History", "View", customer_return_history))
              if can("Sales", action)]
     for tab, (_, show) in zip(st.tabs([title for title, _ in views]), views):
         with tab:
@@ -50,7 +66,7 @@ def new_sale(company_id):
             st.success(f"Bill {last} saved.")
             invoice_button(company_id, bill, "new")
 
-    products = get_products(company_id)
+    products = active(get_products(company_id))
     if not products:
         st.warning("Please add products before creating sales.")
         return
@@ -65,15 +81,14 @@ def new_sale(company_id):
     st.subheader("Customer Details")
     col1, col2 = st.columns(2)
     kind = col1.selectbox("Customer type", CUSTOMER_TYPES, key=f"kind_{form}")
+    customers_db.import_from_sales(company_id)
     bills = get_sale_bills(company_id)          # newest first
-    names = sorted({b["customer_name"].strip() for b in bills if b["customer_name"]}, key=str.lower)
+    customers = active(customers_db.get_customers(company_id))
+    names = sorted({c["name"].strip() for c in customers}, key=str.lower)
     name = (col2.selectbox("Customer name *", names, index=None, accept_new_options=True,
                            placeholder="Choose, or type a new name", key=f"name_{form}") or "").strip()
 
-    known = {}
-    for b in bills:
-        if name and (b["customer_name"] or "").strip().lower() == name.lower():
-            known.setdefault(b["customer_phone"], b)
+    known = {c["phone"]: c for c in customers if name and c["name"].strip().lower() == name.lower()}
     old = None
     if known:
         number = col2.selectbox("Saved mobile no", list(known), key=f"known_{form}_{name}")
@@ -81,17 +96,21 @@ def new_sale(company_id):
         if st.session_state.get("filled") != (form, name.lower(), number):
             # boxes already on screen can only be filled on the next run
             st.session_state["filled"] = (form, name.lower(), number)
-            st.session_state["fill"] = {f"phone_{form}": number or "", f"shop_{form}": old["shop_name"] or "",
-                                        f"address_{form}": old["address"] or "", f"gstin_{form}": old["gstin"] or ""}
+            st.session_state["fill"] = {
+                f"phone_{form}": number or "", f"shop_{form}": old["shop_name"] or "",
+                f"address_{form}": old["delivery_address"] or old["billing_address"] or "",
+                f"gstin_{form}": old["gstin"] or ""}
             if old["customer_type"] in CUSTOMER_TYPES:
                 st.session_state["fill"][f"kind_{form}"] = old["customer_type"]
             st.rerun()
-        st.info("Old customer: details filled. You can change them.")
+        limit = float(old["credit_limit"] or 0)
+        st.info(f"Saved customer. Price: {old['price_category'] or 'by customer type'}."
+                + (f" Credit limit ₹{limit:,.0f}." if limit else ""))
     elif name:
         st.info("New customer: details will be saved with this sale.")
     # unpaid bills of this customer, oldest first
     dues = [b for b in reversed(bills) if old and b["left"] > 0
-            and b["customer_phone"] == old["customer_phone"]
+            and b["customer_phone"] == old["phone"]
             and (b["customer_name"] or "").strip().lower() == name.lower()]
     due = round(sum(b["left"] for b in dues), 2)
     phone = col1.text_input("Mobile no *", max_chars=10, key=f"phone_{form}").strip()
@@ -101,33 +120,67 @@ def new_sale(company_id):
     gstin = col2.text_input("GSTIN (if any)", max_chars=15, key=f"gstin_{form}").strip().upper()
 
     st.subheader("Add Items")
+    warehouse = warehouse_box(st, company_id, "Sell from warehouse", f"swh_{form}")
     choices = {f"{pack_label(p)} (#{p['product_id']})": p for p in products}
     n = st.session_state.get("sale_n", 0)
-    col1, col2, col3 = st.columns([3, 1, 1])
+    col1, col2, col3, col4 = st.columns([3, 1, 1, 1])
     picked = col1.selectbox("Item", list(choices), index=None, placeholder="Enter product name", key=f"sitem_{n}")
     product = choices.get(picked)
-    quantity = col2.number_input("No. of products", min_value=0, step=1, key=f"sqty_{n}")
-    price = col3.number_input("Selling price (₹)", min_value=0.0,
-                              value=float(product["selling_price"] or 0) if product else 0.0, key=f"sprice_{n}_{picked}")
+    quantity = col2.number_input("Quantity", min_value=0.0, step=1.0, format="%g", key=f"sqty_{n}")
+    def suggested(item):
+        return price_for(item, old, kind, name, phone, get_customer_prices(company_id, item["product_id"]))
+
+    default = suggested(product) if product else 0.0
+    price = col3.number_input("Selling price (₹)", min_value=0.0, value=default, key=f"sprice_{n}_{picked}_{default}")
+    # prices that were not typed by hand follow the chosen customer
+    rate = int(product.get("tax_rate") or 0) if product else 0
+    line_rate = col4.selectbox("GST %", RATES, index=RATES.index(rate) if rate in RATES else 0,
+                               key=f"sgst_{n}_{picked}")
+    inclusive = bool(product) and product.get("tax_pricing") == "Tax included"
+    by_id = {p["product_id"]: p for p in products}
+    for item in cart:
+        if item.get("auto") and item["product_id"] in by_id:
+            item["selling_price"] = suggested(by_id[item["product_id"]])
+    serials, batch = [], None
     if product:
-        st.caption(f"In stock: {product['stock_quantity']}")
+        st.caption(f"In stock: {product['stock_quantity']}  |  HSN: {product.get('hsn_code') or '-'}  |  "
+                   + ("Price includes GST" if inclusive else "GST is added to the price"))
+        batches = {b["batch_id"]: b for b in open_batches(company_id, product["product_id"])}
+        if batches:
+            batch = st.selectbox(
+                "Batch", [None, *batches], key=f"sbatch_{n}_{picked}",
+                format_func=lambda i: "Automatic (earliest expiry first)" if i is None else
+                f"{batches[i]['batch_no'] or '-'} | expiry {batches[i]['expiry_date'] or '-'} | "
+                f"{float(batches[i]['remaining']):g} left")
+            expired = [b["batch_no"] or "-" for b in batches.values()
+                       if b["expiry_date"] and b["expiry_date"] < date.today()]
+            if expired:
+                st.warning("Expired stock in batch: " + ", ".join(expired))
+        in_stock = stock_serials(company_id, product["product_id"])
+        if in_stock:
+            serials = st.multiselect("Serial numbers sold", in_stock, key=f"sserial_{n}_{picked}")
 
     if st.button("➕ Add Item"):
         if not product or not quantity:
             st.warning("Enter the product name and number of products.")
             st.stop()
         same = next((i for i in cart if i["product_id"] == product["product_id"]), None)
-        wanted = int(quantity) + (same["quantity"] if same else 0)
+        wanted = show_quantity(quantity + (same["quantity"] if same else 0))
         if price < 0:
             st.warning("Enter the selling price.")
         elif wanted > product["stock_quantity"]:
             st.warning(f"Only {product['stock_quantity']} in stock.")
+        elif len(set(serials) | set(same.get("serials", []) if same else [])) > wanted:
+            st.warning("More serial numbers are chosen than the quantity.")
         else:
+            line = {"selling_price": price, "auto": price == default, "gst_rate": line_rate,
+                    "tax_inclusive": inclusive, "batch_id": batch}
             if same:
-                same.update(quantity=wanted, selling_price=price)
+                same.update(line, quantity=wanted,
+                            serials=list(dict.fromkeys(same.get("serials", []) + serials)))
             else:
                 cart.append({"product_id": product["product_id"], "product_name": pack_label(product),
-                             "quantity": wanted, "selling_price": price})
+                             "quantity": wanted, "serials": serials, **line})
             st.session_state["sale_n"] = n + 1     # empties the boxes
             st.session_state.pop(f"last_sale_{company_id}", None)
             st.rerun()
@@ -142,7 +195,10 @@ def new_sale(company_id):
         total += amount
         col1, col2, col3 = st.columns([4, 3, 1])
         col1.write(f"{number + 1}. {item['product_name']}")
-        col2.write(f"{item['quantity']} × ₹{item['selling_price']:,.2f} = ₹{amount:,.2f}")
+        col2.write(f"{item['quantity']} × ₹{item['selling_price']:,.2f} = ₹{amount:,.2f}  |  "
+                   f"GST {item['gst_rate']:g}%{' incl.' if item['tax_inclusive'] else ''}")
+        if item.get("serials"):
+            col1.caption("S/N: " + ", ".join(item["serials"]))
         if col3.button("❌", key=f"sale_remove_{number}"):
             cart.pop(number)
             st.rerun()
@@ -153,11 +209,14 @@ def new_sale(company_id):
     col1, col2, col3 = st.columns(3)
     off = col1.number_input("Discount %", min_value=0.0, max_value=100.0, key=f"disc_{form}")
     discount = round(total * off / 100, 2)
-    rate = col2.selectbox("GST %", [0, 5, 12, 18, 28], key=f"gst_{form}")
+    taxes = line_taxes(cart, discount)
+    gst = float(sum(added for _, _, added in taxes))
+    all_gst = float(sum(tax for _, tax, _ in taxes))
+    col2.metric("GST on items", f"₹{all_gst:,.2f}")
     delivery = col3.number_input("Delivery charges (₹)", min_value=0.0, key=f"dc_{form}") if deliver else 0.0
-    gst = round((total - discount) * rate / 100, 2)
     total = round(total - discount + gst + delivery, 2)
-    st.caption(f"Items ₹{sum(i['quantity'] * i['selling_price'] for i in cart):,.2f}  |  Discount ₹{discount:,.2f}  |  GST ₹{gst:,.2f}")
+    st.caption(f"Items ₹{sum(i['quantity'] * i['selling_price'] for i in cart):,.2f}  |  Discount ₹{discount:,.2f}  |  "
+               f"GST added ₹{gst:,.2f}  |  GST already in prices ₹{all_gst - gst:,.2f}")
     st.subheader(f"To pay for this bill: ₹{total:,.2f}")
     payable = total
     if due:
@@ -182,24 +241,10 @@ def new_sale(company_id):
             st.warning("Paid amount is more than the amount to collect.")
         else:
             details = {"customer_type": kind, "shop_name": shop, "address": address, "gstin": gstin}
-            result = add_sales_order(company_id, name, phone, date.today(), cart,
-                                     details=details, paid=0) or {}
+            result = complete_sale(company_id, name, phone, date.today(), cart, details,
+                                   charges=(delivery, gst, discount), payments=parts,
+                                   old_bills=[b["bill_number"] for b in dues], warehouse_id=warehouse)
             if result.get("status") == "SUCCESS":
-                number = result["bill_number"]
-                if delivery or gst or discount:
-                    save_charges(company_id, "sale", 0, number, delivery, gst, discount)
-                queue = list(parts.items())
-                new_bill = {"bill_number": number, "left": total}
-                for b in dues + [new_bill]:     # oldest bill first
-                    need = b["left"]
-                    while queue and need > 0.004:
-                        mode, money = queue.pop(0)
-                        part = round(min(money, need), 2)
-                        if not add_sale_payment(company_id, b["bill_number"], part, mode, date.today()):
-                            st.session_state["sale_message"] = f"Payment on {b['bill_number']} not saved."
-                        need = round(need - part, 2)
-                        if money > part:
-                            queue.insert(0, (mode, round(money - part, 2)))
                 cart.clear()
                 st.session_state.sale_form = form + 1
                 st.session_state[f"last_sale_{company_id}"] = result["bill_number"]
@@ -207,13 +252,24 @@ def new_sale(company_id):
             elif result.get("status") == "INSUFFICIENT_STOCK":
                 st.error(f"Only {result['available']} of {result['product_name']} in stock.")
             else:
-                st.error("Sale could not be saved.")
+                st.error(result.get("message") or "Sale could not be saved.")
+
+
+def customer_return(company_id):
+    bills = {f"{b['bill_number']} | {b['customer_name']} | {b['customer_phone']}": (0, b["bill_number"])
+             for b in get_sale_bills(company_id)}
+    return_entry(company_id, "sale", bills,
+                 lambda _, number: get_return_lines(company_id, "sale", 0, number))
+
+
+def customer_return_history(company_id):
+    return_history(company_id, "sale")
 
 
 def status_of(bill):
     if bill["left"] <= 0:
         return "🟢 Paid"
-    return "🟡 Part paid" if bill["paid"] > 0 else "🔴 Pending"
+    return "🔴 Pending"
 
 
 def bills_and_payments(company_id):
@@ -222,12 +278,19 @@ def bills_and_payments(company_id):
         st.info("No sales yet.")
         return
 
+    past = cancelled(company_id)
+    if past:
+        with st.expander(f"Cancelled and edited bills ({len(past)})"):
+            st.dataframe(past, hide_index=True)
+    period = st.date_input("Bill dates (empty = all)", (), key="sale_dates")
+    if len(period) == 2:
+        bills = [b for b in bills if period[0] <= b["sale_date"] <= period[1]]
     col1, col2 = st.columns([3, 1])
     search = col1.text_input("🔍 Type customer name, bill no, mobile or shop").strip().lower()
-    status = col2.selectbox("Status", ["All", "🔴 Pending", "🟡 Part paid", "🟢 Paid"])
+    status = col2.radio("Status", ["🔴 Pending", "🟢 Paid"], horizontal=True)
     shown = [b for b in bills
              if search in f"{b['bill_number']} {b['customer_name']} {b['customer_phone']} {b['shop_name'] or ''}".lower()
-             and status in ("All", status_of(b))]
+             and status_of(b) == status]
 
     col1, col2, col3 = st.columns(3)
     col1.metric("Total", f"₹{sum(b['total'] for b in shown):,.2f}")
@@ -264,6 +327,10 @@ def bill_popup(company_id, bill):
             st.write(f"**{title}:** {bill[field]}")
     st.dataframe(screen_rows(get_sale_items(company_id, number), "selling_price", bill), hide_index=True)
     invoice_button(company_id, bill, "popup")
+    if bill["left"] < 0 and can("Sales", "Payments"):
+        refund_box(company_id, "sale", 0, bill)
+    if can("Sales", "Cancel bill"):
+        cancel_box(company_id, bill)
     payments = get_sale_payments(company_id, number)
     if payments:
         st.dataframe([{"Sr No": n + 1, "Amount": float(x["amount"]), "Mode": x["mode"], "Date": str(x["paid_date"])}
@@ -276,8 +343,86 @@ def bill_popup(company_id, bill):
         if st.button("Add Payment", key=f"receive_add_{number}"):
             if not 0 < amount <= bill["left"]:
                 st.warning(f"Enter an amount up to ₹{bill['left']:,.2f}.")
-            elif all([add_sale_payment(company_id, number, value, mode, date.today()) for mode, value in parts.items()]):
+            elif add_payments(company_id, number, parts, date.today()):
                 st.session_state["sale_message"] = "Payment added."
                 st.rerun()
             else:
                 st.error("Could not add the payment.")
+
+
+def cancel_box(company_id, bill):
+    number = bill["bill_number"]
+    with st.expander("Edit or cancel this bill"):
+        st.caption("Both cancel this bill and restore stock. Edit puts its items in New Sale to save as a new bill. "
+                   f"Paid on this bill: ₹{bill['paid']:,.2f} (enter it again, or return the money).")
+        reason = st.text_input("Reason *", max_chars=300, key=f"why_{number}").strip()
+        left, right = st.columns(2)
+        edit = left.button("✏️ Edit", disabled=not reason, key=f"edit_{number}")
+        if not (right.button("Cancel bill", disabled=not reason, key=f"void_{number}") or edit):
+            return
+        lines = _fetch_all("""SELECT s.product_id, p.product_name, s.quantity, s.selling_price, s.tax_inclusive,
+                              s.warehouse_id, COALESCE(s.gst_rate, p.tax_rate, 0) AS gst_rate FROM sales s
+                              JOIN products p ON p.product_id=s.product_id
+                              WHERE s.company_id=%s AND s.bill_number=%s""", (company_id, number))
+        serials = {i["product_id"]: i["serials"] for i in get_sale_items(company_id, number)}
+        saved, message = cancel_bill(company_id, number, ("Edit: " if edit else "") + reason)
+        if not saved:
+            st.error(message)
+            return
+        if edit:
+            form = st.session_state.get("sale_form", 0) + 1
+            name = bill["customer_name"]
+            st.session_state["sale_form"] = form
+            st.session_state[f"sale_cart_{company_id}"] = [
+                {**x, "quantity": float(x["quantity"]), "selling_price": float(x["selling_price"]),
+                 "gst_rate": float(x["gst_rate"]), "tax_inclusive": bool(x["tax_inclusive"]),
+                 "serials": serials.get(x["product_id"], [])} for x in lines]
+            st.session_state["fill"] = {f"name_{form}": name, f"known_{form}_{name}": bill["customer_phone"]}
+            if lines and lines[0]["warehouse_id"] in [w["warehouse_id"] for w in active_warehouses(company_id)]:
+                st.session_state["fill"][f"swh_{form}"] = lines[0]["warehouse_id"]
+            message = (f"Open New Sale to finish. Old discount ₹{bill['discount']:,.2f}, "
+                       f"delivery ₹{bill['delivery']:,.2f}: enter them again.")
+        st.session_state["sale_message"] = message
+        st.rerun()
+
+
+def summary_cards(company_id):
+    today = date.today()
+    bills = "SELECT COUNT(DISTINCT bill_number) AS n FROM sales WHERE company_id=%s"
+    returned = "SELECT SUM(amount) AS n FROM returns WHERE company_id=%s AND kind='sale'"
+    return [("Today's sales", short_money(period_total("sales", "total_amount", "sale_date", company_id, today, today))),
+            ("Bills created", int(query_value(bills, company_id))),
+            ("Pending collection", short_money(dues(company_id, "sale")[0])),
+            ("Returns", short_money(query_value(returned, company_id)))]
+
+
+def extra_tools(company_id):
+    sold = pd.DataFrame(_fetch_all(
+        """SELECT s.bill_number AS bill, s.customer_name, s.customer_phone, s.total_amount, s.sale_date,
+                  u.username FROM sales s LEFT JOIN users u ON u.user_id=s.created_by
+           WHERE s.company_id=%s""", (company_id,)))
+    if sold.empty:
+        return
+    sold["customer"] = (sold.customer_name.fillna("").replace("", "Walk-in") + " "
+                        + sold.customer_phone.fillna("")).str.strip()
+    with st.expander("Customer ledger and statement"):
+        chosen = st.selectbox("Customer", sorted(sold.customer.unique()))
+        rows = entries(company_id, "sale")
+        ledger(chosen, rows[rows.bill.isin(sold[sold.customer == chosen].bill)], "customer")
+        st.caption("Bills without a payment record are left out.")
+    with st.expander("Salesperson performance (before returns, charges and discounts)"):
+        period = st.date_input("Period", (date.today().replace(day=1), date.today()), key="person_period")
+        if len(period) == 2:
+            days = pd.to_datetime(sold.sale_date).dt.date
+            chosen_rows = sold[(days >= period[0]) & (days <= period[1])].fillna({"username": "Unknown"})
+            report = chosen_rows.groupby("username").agg(bills=("bill", "nunique"), sales=("total_amount", "sum"))
+            st.dataframe(report)
+
+
+def sales_page(company_id):
+    header(company_id, "Sales", "Fast billing for wholesalers, shopkeepers and direct customers.")
+    kpi_cards(summary_cards(company_id))
+    sales_page_content(company_id)
+    extra_tools(company_id)
+    if st.session_state["user"]["role"] == "Admin":
+        manage_methods(company_id)

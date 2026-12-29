@@ -5,14 +5,14 @@ import streamlit as st
 
 from database import get_products
 from database.auth_db import get_company_details
-from database.extras_db import create_extra_tables, company_prices
-from database.purchase_orders_db import create_purchase_tables, create_order, get_orders, get_order_items
+from database.inventory_db import company_prices
+from database.purchase_orders_db import create_order, get_orders, get_order_items
 from database.report_db import get_sale_lines
-from database.sale_bills_db import create_sale_tables, get_sale_bills
+from database.sale_bills_db import get_sale_bills
 from database.suppliers_db import get_suppliers
 from utils.access import can
 from utils.advisor_rules import sold_recently, restock_plan, credit_risk, health_score
-from utils.suppliers import sellers, label
+from utils.suppliers import sellers, label, active
 
 
 def best_supplier(company_id, product, suppliers):
@@ -26,9 +26,8 @@ def best_supplier(company_id, product, suppliers):
 
 
 def smart_advisor(company_id):
-    create_sale_tables(), create_purchase_tables(), create_extra_tables()
     today = date.today()
-    products = get_products(company_id)
+    products = active(get_products(company_id))
     units = sold_recently(get_sale_lines(company_id), today)
     bills = get_sale_bills(company_id)
 
@@ -47,7 +46,7 @@ def smart_advisor(company_id):
             for i in get_order_items(company_id, o["order_id"]):
                 on_order[i["product_id"]] = on_order.get(i["product_id"], 0) + i["quantity"]
 
-    suppliers = get_suppliers(company_id)
+    suppliers = active(get_suppliers(company_id))
     orders, table, cost = {}, [], 0
     for n, row in enumerate(restock_plan(products, units, on_order, cover), start=1):
         p = row["product"]

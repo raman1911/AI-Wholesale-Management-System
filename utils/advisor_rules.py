@@ -47,7 +47,7 @@ def credit_risk(bills, today):
 def health_score(products, units, bills):
     """Score out of 100 and the four parts that make it."""
     stocked = [p for p in products if p["stock_quantity"] > 0]
-    available = sum(p["stock_quantity"] > (p["minimum_stock"] or 0) for p in products) / len(products)
+    available = sum(p["stock_quantity"] > (p["minimum_stock"] or 0) for p in products) / max(len(products), 1)
     moving = sum(p["product_id"] in units for p in stocked) / len(stocked) if stocked else 0
     total = sum(b["total"] for b in bills)
     collected = 1 - sum(max(b["left"], 0) for b in bills) / total if total else 0

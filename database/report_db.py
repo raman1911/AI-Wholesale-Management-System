@@ -1,5 +1,5 @@
 """Data for reports, and reports saved inside the app."""
-from .utils_db import _execute_commit, _fetch_all, _fetch_one
+from .utils_db import _execute_commit, _fetch_all, _fetch_one, actor
 
 
 def get_sale_lines(company_id):
@@ -15,15 +15,9 @@ def get_money_received(company_id, start, end):
                       (company_id, start, end))
 
 
-def create_report_table():
-    return _execute_commit("""CREATE TABLE IF NOT EXISTS saved_reports(
-        report_id INT AUTO_INCREMENT PRIMARY KEY, company_id INT NOT NULL, title VARCHAR(150),
-        saved_by VARCHAR(100), pdf LONGBLOB, saved_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
-
-
 def save_report(company_id, title, saved_by, pdf):
-    return _execute_commit("INSERT INTO saved_reports(company_id, title, saved_by, pdf) VALUES(%s,%s,%s,%s)",
-                           (company_id, title, saved_by, pdf))
+    return _execute_commit("INSERT INTO saved_reports(company_id, title, saved_by, pdf, created_by) VALUES(%s,%s,%s,%s,%s)",
+                           (company_id, title, saved_by, pdf, actor()))
 
 
 def list_reports(company_id):

@@ -1,53 +1,92 @@
-import time
-
 import streamlit as st
-from database.auth_db import login_user
+
+from authentication.session import start_session
+from database.auth_db import CompanyInactive, login_user
+from database.security_db import add_history, set_company_active
+from database.utils_db import DatabaseError
+from utils.mailer import email_ready
+
+
+def wait_text(seconds):
+    return f"{seconds} seconds" if seconds <= 60 else f"{(seconds + 59) // 60} minutes"
 
 
 def login_page():
     left, middle, right = st.columns([1, 2, 1])
-
     with middle:
         st.subheader("🔐 Login")
 
+        if "session_message" in st.session_state:
+            st.warning(st.session_state.pop("session_message"))
         if "registered_message" in st.session_state:
             st.success(st.session_state.pop("registered_message"))
 
-        st.caption("Owners and employees log in here.")
-
         with st.form("login_form"):
-            username = st.text_input("Username").strip()
+            username = st.text_input("Username or login email", max_chars=100).strip()
             password = st.text_input("Password", type="password")
             submitted = st.form_submit_button("Login", type="primary", use_container_width=True)
 
         if submitted:
-            wait = int(st.session_state.get("locked_until", 0) - time.time())
-
-            if wait > 0:
-                st.error(f"Too many attempts. Try again in {wait} seconds.")
-            elif not username:
-                st.warning("Please enter username.")
+            st.session_state.pop("reactivate", None)
+            if not username:
+                st.warning("Please enter your username or login email.")
             elif not password:
-                st.warning("Please enter password.")
+                st.warning("Please enter your password.")
             else:
                 check_login(username, password)
 
+        if "reactivate" in st.session_state:
+            reactivate_box()
+
+        if st.button("Forgot password?"):
+            st.session_state.page = "forgot"
+            st.rerun()
+
 
 def check_login(username, password):
-    user = login_user(username, password)
+    try:
+        with st.spinner("Signing in..."):
+            user, attempts_left, wait = login_user(username, password)
+    except CompanyInactive as error:
+        if error.owner:
+            st.session_state.reactivate = error.owner
+        else:
+            st.error(str(error))
+        return
+    except PermissionError as error:
+        st.error(str(error))
+        return
+    except ConnectionError:
+        st.error("Cannot reach the database right now. Please try again later.")
+        return
 
     if user:
-        st.session_state.failed_logins = 0
-        st.session_state.logged_in = True
-        st.session_state.user = user
-        st.rerun()
-
-    failed = st.session_state.get("failed_logins", 0) + 1
-    st.session_state.failed_logins = failed
-
-    if failed >= 5:
-        st.session_state.locked_until = time.time() + 60
-        st.session_state.failed_logins = 0
-        st.error("Too many attempts. Try again in 60 seconds.")
+        sign_in(user)
+    elif wait > 0:
+        st.error(f"Too many attempts. Try again in {wait_text(wait)}.")
     else:
-        st.error(f"Invalid username or password. {5 - failed} attempts left.")
+        word = "attempt" if attempts_left == 1 else "attempts"
+        st.error(f"Invalid username or password. {attempts_left} {word} left.")
+
+
+def sign_in(user):
+    """New accounts verify their email first, when email sending is set up."""
+    if user.pop("email_verified", None) == 0 and email_ready():
+        st.session_state.pending_user = user
+        st.session_state.page = "verify"
+        st.rerun()
+    start_session(user)
+
+
+def reactivate_box():
+    user = st.session_state.reactivate
+    st.warning("This company account is deactivated.")
+    if st.button("Reactivate and log in", type="primary"):
+        try:
+            set_company_active(user["company_id"], True)
+        except DatabaseError as error:
+            st.error(str(error))
+            return
+        add_history(user["company_id"], user["user_id"], user["username"], "Company reactivated")
+        st.session_state.pop("reactivate")
+        sign_in(user)

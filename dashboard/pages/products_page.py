@@ -1,15 +1,39 @@
+from datetime import date, timedelta
+
+import pandas as pd
+from utils.gst import RATES
 from utils.access import can
 import streamlit as st
-from database.products_db import (add_product, delete_product, get_products, update_product, product_is_used)
-from database.price_history_db import record_prices, get_price_history
+from database.inventory_db import get_products, product_is_used
+from database.inventory_db import save_product
+from database.inventory_db import record_prices, get_price_history
 from database.suppliers_db import get_suppliers
-from database.product_details_db import add_product_columns, save_product_details
-from utils.suppliers import sellers, size, size_problem
+import json
+from utils.suppliers import (sellers, size, label, size_problem, find_duplicate, identity,
+                             active as only_active)
+from utils.records import find_changes, save_history, show_history, status_form
 from datetime import date
-from database.extras_db import create_extra_tables, company_prices, save_supplier_price
+from database.inventory_db import company_prices
+from utils.dashboard_charts import header
+from utils.dashboard_charts import kpi_cards
+from database.inventory_db import stock_counts
+from database.utils_db import DatabaseError
+from utils.numbers import quantity
+from utils.dashboard_charts import FILES, attachments
+from dashboard.pages.warehouse_page import table_pdf
+from database import inventory_db as inv
+from utils.setup_check import setup_alert
+from utils.inventory_ui import AMBER, GREEN, RED, bar, card, top
+from reportlab.graphics.barcode import createBarcodeDrawing
+from reportlab.graphics import renderPDF
+from reportlab.pdfgen import canvas
+from io import BytesIO
 
 PACKAGES = ["Packet", "Bag", "Box", "Bottle", "Carton", "Tin", "Loose"]
 UNITS = ["kg", "g", "l", "ml", "pcs", "dozen"]
+TAX_PRICING = ["Tax included", "Tax extra"]
+INACTIVE_REASONS = ["Discontinued", "Not selling", "Damaged or recalled", "No supplier", "Seasonal"]
+ACTIVE_REASONS = ["Back on sale", "Supplier available", "New season", "Marked inactive by mistake"]
 
 
 def done(message):
@@ -17,114 +41,191 @@ def done(message):
     st.rerun()
 
 
-def start_order(product_id):
-    """Open the Purchase page with this product chosen."""
-    st.session_state["order_product"] = product_id
-    st.session_state["menu"] = "🛒 Purchase"
-
-
 def supplier_names(found):
     return ", ".join(d["company_name"] for d in found) or "-"
 
 
-def products_page(company_id):
+def stock_ledger(company_id):
+    with st.expander("Stock movement ledger"):
+        today = date.today()
+        period = st.date_input("Period", (today - timedelta(days=30), today), key="ledger_period")
+        if len(period) != 2:
+            return
+        rows = inv.get_movements(company_id, *period)
+        if not rows:
+            st.info("No stock movements in this period.")
+            return
+        table = pd.DataFrame(rows)
+        st.caption("Purchases, sales, returns, adjustments and transfers. + is stock in, − is stock out.")
+        st.dataframe(table, hide_index=True)
+        st.download_button("Download CSV", table.to_csv(index=False), "stock_ledger.csv", "text/csv")
+
+
+def charts(products):
+    status, value = {"In stock": 0, "Low stock": 0, "Out of stock": 0}, {}
+    for p in products:
+        status[stock_level(p)] = status.get(stock_level(p), 0) + 1
+        name = p["category"] or "Uncategorised"
+        value[name] = value.get(name, 0) + float(p["stock_quantity"] or 0) * float(p["purchase_price"] or 0)
+    left, right = st.columns([2, 1])
+    bar(left.container(border=True), "Stock value by category (₹)", top(value))
+    bar(right.container(border=True), "Stock status", status, [GREEN, AMBER, RED])
+
+
+def catalogue(company_id, shown, free, found, can_edit, can_status):
+    """Product table on the left, details and actions of the picked row on the right."""
+    left, right = st.columns([3, 1])
+    with left:
+        rows = [{"SKU": p.get("product_code") or f"PRD{p['product_id']:04d}", "Name": p["product_name"],
+                 "Category": p["category"] or "-", "Stock": float(p["stock_quantity"] or 0),
+                 "Unit": p.get("unit") or "-", "Price": float(p["selling_price"] or 0),
+                 "Status": "Inactive" if p.get("is_active") == 0 else stock_level(p)} for p in shown]
+        event = st.dataframe(rows, hide_index=True, width="stretch", on_select="rerun",
+                             selection_mode="single-row", key="product_table",
+                             column_config={"Price": st.column_config.NumberColumn("Price (₹)", format="%.2f")})
+    picked = [i for i in event.selection.rows if i < len(shown)]
+    with right, card("Product panel"):
+        if not picked:
+            st.caption("Select a row in the table to view or edit a product.")
+            return
+        p = shown[picked[0]]
+        key = p["product_id"]
+        st.subheader(p["product_name"], anchor=False)
+        st.write(f"Brand: {p['brand'] or '-'}")
+        st.write(f"Available: {free.get(key, p['stock_quantity']):g} {p.get('unit') or ''}")
+        st.write("Suppliers: " + (", ".join(d["company_name"] for d in found[key]) or "-"))
+        if st.button("👁️ View", width="stretch"):
+            view_popup(p, can_edit and p.get("is_active") != 0, found[key])
+        if can_edit and p.get("is_active") != 0 and st.button("✏️ Edit", width="stretch"):
+            st.session_state.pop(f"costs_{key}", None)
+            st.session_state.pop(f"specs_{key}", None)
+            edit_popup(company_id, p)
+        if can_status and st.button("🔄 Change status", width="stretch"):
+            status_popup(company_id, p)
+
+
+def products_page_content(company_id):
     can_edit = can("Products", "Edit")
 
-    left, right = st.columns([4, 1])
-    left.title("📦 Products")
-    if can("Products", "Add") and right.button("➕ Add Product", type="primary"):
+    if can("Products", "Add") and st.button("➕ Add Product", type="primary"):
+        st.session_state.pop("specs_new", None)
         add_popup(company_id)
 
+    setup_alert(company_id)
     message = st.session_state.pop("product_message", None)
     if message:
         st.toast(message, icon="✅")
-    if not add_product_columns():
-        st.error("Could not update the products table.")
-        return
-    create_extra_tables()
-    record_prices(company_id)    # saves a starting price for older products
     products = get_products(company_id)
+    if not products:
+        st.info("No product added yet.")
+        return
+    record_prices(company_id)    # saves a starting price for older products
 
-    can_order = can("Purchase", "New order")
-    suppliers = get_suppliers(company_id)
+    can_status = can("Products", "Delete")
+    suppliers = only_active(get_suppliers(company_id))
     found = {p["product_id"]: sellers(p, suppliers) for p in products}
 
-    # alerts
-    out_of_stock = [p for p in products if p["stock_quantity"] <= 0]
-    low_stock = [p for p in products if 0 < p["stock_quantity"] <= p["minimum_stock"]]
-    show_alert("🔴 Out of stock", out_of_stock, found, can_order)
-    show_alert("🟡 Low stock", low_stock, found, can_order)
+    in_use = only_active(products)
+    free = available_stock(company_id)
+    charts(in_use)
+    with st.expander("Stock and expiry alerts"):
+        show_alert("🔴 Out of stock", [p for p in in_use if p["stock_quantity"] <= 0], found)
+        show_alert("🟡 Low stock", [p for p in in_use if 0 < p["stock_quantity"] <= p["minimum_stock"]], found)
+        show_alert("🔵 Above maximum stock", [p for p in in_use
+                   if p.get("maximum_stock") and p["stock_quantity"] > p["maximum_stock"]], found)
+        expiry_alert(company_id)
 
     # search and filter
-    col1, col2, col3 = st.columns([3, 1, 1])
-    search = col1.text_input("🔍 Search name or brand").strip().lower()
-    subs = sorted({p["sub_category"] for p in products if p.get("sub_category")})
-    sub_filter = col2.selectbox("Sub Category", ["All"] + subs)
-
+    col1, col2, col3, col4 = st.columns([2, 1, 1, 1])
+    search = col1.text_input("🔍 Search name, brand, code, SKU or barcode").strip().lower()
+    subcategories = sorted({p["sub_category"] for p in products if p.get("sub_category")})
+    sub = col2.selectbox("Subcategory", ["All"] + subcategories)
+    categories = sorted({p["category"] for p in products if p["category"]})
+    chosen = col3.selectbox("Category", ["All"] + categories)
     firms = sorted({d["company_name"] for f in found.values() for d in f})
-    firm = col3.selectbox("Company", ["All"] + firms)
+    firm = col4.selectbox("Company", ["All"] + firms)
+
+    col1, col2 = st.columns(2)
+    place = col1.selectbox("Warehouse", ["All"] + sorted({p["warehouse"] for p in products if p.get("warehouse")}))
+    level = col2.selectbox("Stock level", ["All", "In stock", "Low stock", "Out of stock"])
 
     shown = [p for p in products
-             if search in f"{p['product_name']} {p['brand'] or ''}".lower()
-             and sub_filter in ("All", p.get("sub_category"))
+             if search in (f"{p['product_name']} {p['brand'] or ''} {p.get('product_code') or ''} "
+                           f"PRD{p['product_id']:04d} {p.get('barcode') or ''}").lower()
+             and place in ("All", p.get("warehouse")) and level in ("All", stock_level(p))
+             and sub in ("All", p.get("sub_category"))
+             and chosen in ("All", p["category"])
              and (firm == "All" or firm in [d["company_name"] for d in found[p["product_id"]]])]
 
     if not shown:
         st.info("No products found.")
         return
+    catalogue(company_id, shown, free, found, can_edit, can_status)
+    export_list(shown, free)
 
-    titles = ["Product", "Sub Category", "Selling ₹", "Purchase ₹", "Stock", "Buy From",
-              "View", "History", "Order", "Edit", "Delete"]
-    hidden = set() if can_edit else {"Purchase ₹", "Edit"}
-    if not can("Products", "Delete"):
-        hidden.add("Delete")
-    if not can_order:
-        hidden.add("Order")
-    titles = [t for t in titles if t not in hidden]
-    widths = [3 if t in ("Product", "Buy From") else 2 if t in ("Sub Category", "Stock", "Selling ₹", "Purchase ₹")
-              else 1 for t in titles]
-
-    for column, title in zip(st.columns(widths), titles):
-        column.markdown(f"**{title}**")
-
-    for p in shown:
-        row = dict(zip(titles, st.columns(widths)))
-        key = p["product_id"]
-        mark = "🔴" if p["stock_quantity"] <= 0 else "🟡" if p["stock_quantity"] <= p["minimum_stock"] else "🟢"
-
-        row["Product"].write(f"{p['product_name']} {size(p)}")
-        row["Sub Category"].write(p.get("sub_category") or "-")
-        row["Selling ₹"].write(f"{p['selling_price'] or 0:,.2f}")
-        row["Stock"].write(f"{mark} {p['stock_quantity']}")
-        row["Buy From"].write(supplier_names(found[key]))
-        if row["View"].button("👁️", key=f"view_{key}"):
-            view_popup(p, can_edit, found[key])
-        if row["History"].button("📈", key=f"history_{key}"):
-            history_popup(company_id, p, can_edit)
-        if can_order:
-            row["Order"].button("🛒", key=f"order_{key}", on_click=start_order, args=(key,))
-        if can_edit:
-            row["Purchase ₹"].write(f"{p['purchase_price'] or 0:,.2f}")
-            if row["Edit"].button("✏️", key=f"edit_{key}"):
-                st.session_state.pop(f"costs_{key}", None)
-                edit_popup(company_id, p)
-        if "Delete" in row and row["Delete"].button("🗑️", key=f"delete_{key}"):
-                delete_popup(company_id, p)
+def show_basic(row, p, found):
+    row["Product Name"].write(label(p))
+    row["Subcategory"].write(p.get("sub_category") or "-")
+    row["Category"].write(p["category"] or "-")
+    row["Supplier"].write(supplier_names(found))
 
 
-def show_alert(title, products, found, can_order):
+@st.dialog("Change Product Status")
+def status_popup(company_id, p):
+    new = status_form(company_id, "products", p["product_id"], p["product_name"], p.get("is_active") != 0,
+                      INACTIVE_REASONS, ACTIVE_REASONS)
+    if new:
+        done(f"{p['product_name']} is now {new}.")
+
+
+def stock_level(p):
+    if p["stock_quantity"] <= 0:
+        return "Out of stock"
+    return "Low stock" if p["stock_quantity"] <= p["minimum_stock"] else "In stock"
+
+
+def available_stock(company_id):
+    """Total stock less damaged and reserved stock."""
+    free = {}
+    for line in inv.stock_by_location(company_id):
+        free[line["product_id"]] = round(free.get(line["product_id"], 0) + line["available"], 3)
+    return free
+
+
+def export_list(shown, free):
+    table = pd.DataFrame([{"SKU": f"PRD{p['product_id']:04d}", "Code": p.get("product_code") or "",
+                           "Product": p["product_name"], "Category": p["category"] or "", "Brand": p["brand"] or "",
+                           "Unit": p["unit"] or "", "HSN": p.get("hsn_code") or "",
+                           "Price": p["selling_price"] or 0, "Stock": p["stock_quantity"],
+                           "Available": free.get(p["product_id"], p["stock_quantity"])} for p in shown])
+    col1, col2 = st.columns(2)
+    col1.download_button("⬇️ Export list (CSV)", table.to_csv(index=False), "product_list.csv", "text/csv",
+                         on_click="ignore")
+    col2.download_button("⬇️ Export list (PDF)", table_pdf("Product list", table.to_dict("records")), "product_list.pdf",
+                         "application/pdf", on_click="ignore")
+
+
+def expiry_alert(company_id):
+    limit = date.today() + timedelta(days=30)
+    soon = [b for b in inv.get_batches(company_id) if b["expiry_date"] and b["expiry_date"] <= limit and b["remaining"] > 0]
+    if soon:
+        with st.expander(f"⏰ Batches expired or expiring in 30 days: {len(soon)}"):
+            st.dataframe([{"Product": b["product_name"], "Batch": b["batch_no"] or "-",
+                           "Expiry": str(b["expiry_date"]), "Quantity": float(b["quantity"])} for b in soon],
+                         hide_index=True)
+
+
+def show_alert(title, products, found):
     if not products:
         return
     word = "product" if len(products) == 1 else "products"
     with st.expander(f"{title}: {len(products)} {word}"):
         for p in products:
             key = p["product_id"]
-            col1, col2, col3 = st.columns([3, 5, 1])
+            col1, col2 = st.columns([3, 6])
             col1.write(f"**{p['product_name']}** ({p['stock_quantity']} left)")
             col2.write(", ".join(f"{d['company_name']} (📞 {d['phone'] or '-'})" for d in found[key])
                        or "No supplier found")
-            if can_order:
-                col3.button("🛒 Order", key=f"alert_order_{key}", on_click=start_order, args=(key,))
 
 
 @st.dialog("Add Product", width="large")
@@ -145,45 +246,107 @@ def product_form(company_id, p):
     suppliers = get_suppliers(company_id)
 
     def locked(field):
-        """Saved details cannot change. An empty one can be filled once."""
+        """Added only once: a saved value cannot change, an empty one can be filled later."""
         return bool(p.get(field))
 
-    def pick(column, label, field, choices):
+    def pick(column, label, field, choices, once=True):
         """Choose from the list, or type a new value."""
         now = old(field)
         choices = sorted({c for c in choices if c} | ({now} if now else set()))
         value = column.selectbox(label, choices, index=choices.index(now) if now else None,
-                                 accept_new_options=True, key=f"{field}_{key}", disabled=locked(field))
+                                 key=f"{field}_{key}", disabled=once and locked(field))
         return (value or "").strip()
 
     st.caption("Fields marked * are required.")
-    st.markdown("##### Product details")
-    c1, c2 = st.columns(2)
-    name = c1.text_input("Product Name *", old("product_name"), key=f"name_{key}",
-                         disabled=locked("product_name")).strip()
-    category = pick(c2, "Main Category", "category",
-                    [d["category"] for d in suppliers] + [x["category"] for x in products])
-    c1, c2 = st.columns(2)
-    sub = pick(c1, "Sub Category", "sub_category",
-               ["Flour", "Rice", "Biscuits"] + [x.get("sub_category") for x in products])
-    brand = pick(c2, "Brand Name", "brand",
-                 [b.strip() for d in suppliers for b in (d.get("brand_name") or "").split(",")]
-                 + [x["brand"] for x in products])
-    c1, c2 = st.columns(2)
-    unit_quantity = c1.number_input("Unit Quantity", min_value=0.0, value=float(p.get("unit_quantity") or 0),
-                                    key=f"uq_{key}", disabled=locked("unit_quantity"))
-    unit = pick(c2, "Unit", "unit", UNITS)
-    st.markdown("##### Stock and pack")
-    c1, c2 = st.columns(2)
-    stock = c1.number_input("Stock Quantity", min_value=0, value=max(0, p.get("stock_quantity") or 0),
-                            key=f"stock_{key}", disabled=bool(p))
-    minimum = c2.number_input("Minimum Stock", min_value=0, value=p.get("minimum_stock") or 0, key=f"min_{key}")
-    package = pick(c1, "Package Type", "package_type", PACKAGES)
-    description = st.text_area("Description", old("description"), key=f"desc_{key}").strip()
+    if p:
+        st.caption("Greyed out details are added only once. Empty ones can be filled now.")
+    active = only_active(suppliers)
+    extra = {}      # saved by save_product_details
+    inv.import_from_products(company_id)
+    listed = [c for c in inv.get_categories(company_id) if c["is_active"]]
+    brands = [b["name"] for b in inv.get_brands(company_id) if b["is_active"]]
+    units = [u["name"] for u in inv.get_units(company_id) if u["is_active"]]
 
-    st.markdown("##### Prices")
+    def text(column, label, field, hint="", length=100):
+        return column.text_input(label, str(old(field)), placeholder=hint, max_chars=length,
+                                 key=f"{field}_{key}", disabled=locked(field)).strip() or None
+
+    def number(column, label, field):
+        return column.number_input(label, min_value=0.0, value=float(p.get(field) or 0), key=f"{field}_{key}")
+
+    def choose(column, label, field, choices, start=None):
+        now = p.get(field) or start
+        choices = choices + ([now] if now and now not in choices else [])
+        return column.selectbox(label, choices, index=choices.index(now) if now else None,
+                                placeholder="Select or type", accept_new_options=True, key=f"{field}_{key}")
+
+    st.markdown("#### Section 1 — Basic Information")
+    c1, c2 = st.columns(2)
+    name = pick(c1, "Product Name *", "product_name",
+                [n.strip() for d in active for n in (d.get("product_names") or "").split(",")])
+    c2.text_input("SKU", f"PRD{key:04d}" if p else "", placeholder="Auto-generated", disabled=True,
+                  key=f"sku_{key}")
+    extra["product_code"] = c1.text_input("Product Code", p.get("product_code") or "", max_chars=50,
+                                          key=f"code_{key}").strip() or None
+    extra["business_type"] = text(c2, "Business Type", "business_type", "e.g. Grocery", 50)
+    category = pick(c2, "Product Category *", "category", [c["name"] for c in listed if not c["parent"]])
+    sub = pick(c1, "Product Subcategory", "sub_category", [c["name"] for c in listed if c["parent"] == category])
+    brand = pick(c2, "Brand", "brand", brands)
+    description = st.text_area("Product Description", old("description"), key=f"desc_{key}").strip()
+    st.divider()
+
+    st.markdown("#### Section 2 — Product Identification")
+    c1, c2 = st.columns(2)
+    extra["barcode"] = text(c1, "Barcode / EAN", "barcode", "Enter barcode", 50)
+    extra["hsn_code"] = text(c2, "HSN Code", "hsn_code", "HSN code", 20)
+    extra["manufacturer"] = text(c1, "Manufacturer", "manufacturer", "Manufacturer name")
+    extra["origin"] = text(c2, "Country of Origin", "origin", "e.g. India", 50)
+    extra["model_number"] = text(st, "Model / Part Number (optional)", "model_number")
+    st.divider()
+
+    st.markdown("#### Section 3 — Units & Packaging")
+    c1, c2 = st.columns(2)
+    unit = pick(c1, "Base Unit *", "unit", units, once=False)
+    unit_quantity = c2.number_input("Pack Size", min_value=0.0, value=float(p.get("unit_quantity") or 0),
+                                    key=f"uq_{key}")
+    package = pick(c1, "Packaging Type", "package_type",
+                   [x["name"] for x in inv.get_packages(company_id) if x["is_active"]], once=False)
+    extra["units_per_pack"] = c2.number_input("Units per Pack", min_value=0, value=int(p.get("units_per_pack") or 0),
+                                              key=f"upp_{key}")
+    st.divider()
+
+    st.markdown("#### Section 4 — Product Specifications")
+    st.caption("Add any detail you want, for example Colour: Black. Add as many as you need.")
+    rows_key = f"specs_{key}"
+    if rows_key not in st.session_state:
+        saved = list(json.loads(p.get("specifications") or "{}").items())
+        st.session_state[rows_key] = dict(enumerate(saved or [("", "")]))
+    rows = st.session_state[rows_key]
+
+    def add_row():
+        rows[max(rows, default=-1) + 1] = ("", "")
+
+    specs, spec_problem = {}, None
+    for row_id, (old_name, old_value) in list(rows.items()):
+        c1, c2, c3 = st.columns([4, 5, 1], vertical_alignment="bottom")
+        title = c1.text_input("Specification Name", old_name, placeholder="e.g. Colour",
+                              key=f"spec_name_{key}_{row_id}").strip()
+        value = c2.text_input("Value", old_value, placeholder="e.g. Black",
+                              key=f"spec_value_{key}_{row_id}").strip()
+        c3.button("❌", key=f"spec_drop_{key}_{row_id}", on_click=rows.pop, args=(row_id, None))
+        if bool(title) != bool(value):
+            spec_problem = "Fill both the name and the value of each specification."
+        elif title.lower() in (n.lower() for n in specs):
+            spec_problem = f"The specification '{title}' is added twice."
+        elif title:
+            specs[title] = value
+    st.button("➕ Add Specification", key=f"spec_add_{key}", on_click=add_row)
+    extra["specifications"] = json.dumps(specs)
+    st.divider()
+
+    st.markdown("#### Section 5 — Pricing & Tax")
     item = {"product_id": p.get("product_id"), "product_name": name, "sub_category": sub, "category": category}
-    firms = sellers(item, suppliers)
+    firms = sellers(item, active)
     saved_prices = {}
     for h in company_prices(company_id, p["product_id"]) if p else []:
         saved_prices.setdefault(h["company_name"], float(h["purchase_price"]))
@@ -205,59 +368,359 @@ def product_form(company_id, p):
         if company in added and col2.button("❌", key=f"drop_{key}_{company}"):
             added.pop(company)
             st.rerun(scope="fragment")
-    changed = [value for company, value in added.items() if value[1] != saved_prices.get(company)]
-    purchase = changed[-1][1] if changed else float(p.get("purchase_price") or 0)
+    changed = [(company, value) for company, value in added.items() if value[1] != saved_prices.get(company)]
+    purchase = changed[-1][1][1] if changed else float(p.get("purchase_price") or 0)
 
-    selling = st.number_input("Selling Price", min_value=0.0, value=float(p.get("selling_price") or 0),
+    c1, c2 = st.columns(2)
+    selling = c1.number_input("Wholesale Selling Price *", min_value=0.0, value=float(p.get("selling_price") or 0),
                               key=f"sell_{key}")
+    extra["retail_price"] = number(c2, "Small Shopkeeper Price", "retail_price")
+    extra["mrp"] = number(c1, "MRP", "mrp")
+    extra["direct_price"] = number(c2, "Direct Customer Price", "direct_price")
+    rates = RATES
+    saved_rate = p.get("tax_rate")
+    extra["tax_rate"] = c1.selectbox("Tax Rate (%)", rates, key=f"tax_{key}", placeholder="Select tax",
+                                     index=rates.index(int(saved_rate)) if saved_rate is not None
+                                     and int(saved_rate) in rates else None)
+    extra["tax_pricing"] = choose(c2, "Tax Pricing", "tax_pricing", TAX_PRICING)
+    st.divider()
 
-    if st.button("Save Product", type="primary", use_container_width=True, key=f"save_{key}"):
-        if not name:
-            st.warning("Enter the product name.")
+    st.markdown("#### Section 6 — Inventory & Storage")
+    c1, c2 = st.columns(2)
+    # opening stock is added once; after that only sales and purchases change the stock
+    saved_product = next((x for x in products if x["product_id"] == p.get("product_id")), p)
+    now_stock = saved_product.get("stock_quantity") or 0
+    stock_locked = bool(p) and (saved_product.get("opening_stock") is not None or now_stock != 0
+                                or product_is_used(company_id, key))
+    stock = c1.number_input("Stock Quantity" if stock_locked else "Opening Stock", min_value=0.0, step=1.0,
+                            format="%g", value=float(max(0, now_stock)), key=f"stock_{key}", disabled=stock_locked)
+    if stock_locked:
+        stock = now_stock
+    minimum = c2.number_input("Minimum Stock Level", min_value=0.0, step=1.0, format="%g",
+                              value=float(p.get("minimum_stock") or 0), key=f"min_{key}")
+    extra["maximum_stock"] = number(c1, "Maximum Stock Level", "maximum_stock")
+    warehouses = inv.get_warehouses(company_id)
+    split = bool(p) and any(x["product_id"] == key and (not x["home"] or x["damaged"] or x["reserved"])
+                            for x in inv.stock_by_location(company_id))
+    names = [w["name"] for w in warehouses if w["is_active"]]
+    now = p.get("warehouse")
+    names += [now] if now and now not in names else []
+    extra["warehouse"] = c2.selectbox("Warehouse", names, index=names.index(now) if now else None,
+                                      placeholder="Choose warehouse", key=f"warehouse_{key}", disabled=split)
+    if split:
+        c2.caption("Stock is split, reserved or damaged. Move it from the Warehouses page.")
+    ids = [w["warehouse_id"] for w in warehouses if w["name"] == extra["warehouse"]]
+    places = [x for x in inv.get_locations(company_id) if x["warehouse_id"] in ids]
+    old_rack, _, old_shelf = (p.get("rack") or "").partition(" / ")
+    racks = sorted({x["rack"] for x in places} | ({old_rack} if old_rack else set()), key=lambda v: (len(v), v))
+    c1, c2 = st.columns(2)
+    rack = c1.selectbox("Rack No / Name", racks, index=racks.index(old_rack) if old_rack else None, key=f"rack_{key}")
+    shelves = sorted({x["shelf"] for x in places if x["rack"] == rack and x["shelf"]}
+                     | ({old_shelf} if old_shelf and rack == old_rack else set()), key=lambda v: (len(v), v))
+    shelf = c2.selectbox("Shelf No / Name", shelves, key=f"shelf_{key}_{rack}",
+                         index=shelves.index(old_shelf) if old_shelf in shelves else None)
+    extra["rack"] = " / ".join(x for x in (rack, shelf) if x) or None
+    st.divider()
+
+    st.markdown("#### Section 7 — Product Tracking")
+    for field, label in (("track_expiry", "Track Expiry"), ("track_batch", "Track Batch Numbers"),
+                         ("track_serial", "Track Serial Numbers"), ("track_warranty", "Track Warranty")):
+        extra[field] = int(st.checkbox(label, value=bool(p.get(field)), key=f"{field}_{key}"))
+    c1, c2 = st.columns(2)
+    extra["warranty_months"] = c1.number_input("Warranty (months)", min_value=0,
+                                               value=int(p.get("warranty_months") or 0), key=f"wm_{key}")
+    extra["warranty_terms"] = c2.text_input("Warranty Terms", p.get("warranty_terms") or "", max_chars=300,
+                                            key=f"wt_{key}").strip() or None
+    st.divider()
+
+    c1, c2 = st.columns(2)
+    if c1.button("Cancel", use_container_width=True, key=f"cancel_{key}"):
+        st.session_state.pop(f"costs_{key}", None)
+        st.rerun()
+    if c2.button("Save Product", type="primary", use_container_width=True, key=f"save_{key}"):
+        new = {**extra, "product_name": name, "category": category, "sub_category": sub, "brand": brand,
+               "unit": unit, "unit_quantity": unit_quantity, "package_type": package}
+        products = get_products(company_id)     # read again: someone else may have just added it
+        saved_one = next((x for x in products if x["product_id"] == p.get("product_id")), None)
+        # an edit that leaves the identity unchanged (price, stock...) is never blocked
+        same = None
+        if saved_one is None or identity(saved_one) != identity(new):
+            same = find_duplicate(products, new, p.get("product_id"))
+        if not (name and category and unit):
+            st.warning("Enter the product name, category and base unit.")
+        elif spec_problem:
+            st.warning(spec_problem)
         elif selling <= 0:
             st.warning("Selling price must be more than zero.")
-        elif problem := size_problem(products, name, unit_quantity, unit, purchase, selling, p.get("product_id")):
+        elif extra["maximum_stock"] and extra["maximum_stock"] < minimum:
+            st.warning("Maximum stock cannot be less than minimum stock.")
+        elif any(x["product_id"] != p.get("product_id") and (
+                (extra.get("barcode") and x.get("barcode") == extra["barcode"])
+                or (extra["product_code"] and x.get("product_code") == extra["product_code"])) for x in products):
+            st.error("Another product already has this barcode or product code.")
+        elif same:
+            note = " It is inactive, so make it active instead." if same.get("is_active") == 0 else ""
+            st.error(f"This product already exists (PRD{same['product_id']:04d}).{note}")
+        elif problem := size_problem(products, new, purchase, selling, p.get("product_id")):
             st.warning(problem)
         else:
             values = (name, category, brand, unit, purchase, selling, stock, minimum, description)
+            columns = ("product_name", "category", "brand", "unit", "purchase_price", "selling_price",
+                       "stock_quantity", "minimum_stock", "description")
+            extra.update(sub_category=sub, package_type=package, unit_quantity=unit_quantity)
+            if not stock_locked and stock > 0:
+                extra["opening_stock"] = stock
+            data = {**dict(zip(columns, values)), **extra}
+            if p and stock_locked:
+                data.pop("stock_quantity")     # never overwrite stock changed by a sale just now
+            prices = [(supplier_id, price) for _, (supplier_id, price) in changed]
 
-            if p:
-                saved = update_product(key, company_id, *values, same_name_ok=True)
-            else:
-                saved = add_product(company_id, *values, same_name_ok=True)
-
-            if saved:
-                for supplier_id, price in changed:
-                    save_supplier_price(company_id, key if p else saved, supplier_id, price, date.today())
+            if save_product(company_id, key if p else None, data, prices, date.today()):
                 st.session_state.pop(f"costs_{key}", None)
-                save_product_details(company_id, key if p else saved, sub, package, unit_quantity)
+                if p:
+                    log_edit(company_id, saved_product, values, extra, changed, saved_prices)
                 done("Product saved.")
             else:
-                st.error("Could not save. This product may already exist.")
+                st.error("Could not save the product. Check the database connection.")
 
 
-@st.dialog("Product Details")
+def readable(record):
+    """Saved values written the way a person reads them, for the edit history."""
+    record = dict(record)
+    specs = json.loads(record.get("specifications") or "{}")
+    record["specifications"] = ", ".join(f"{name}: {value}" for name, value in specs.items())
+    for field in ("track_expiry", "track_batch", "track_serial", "track_warranty"):
+        record[field] = "Yes" if record.get(field) else "No"
+    return record
+
+
+def log_edit(company_id, before, values, extra, changed, saved_prices):
+    fields = ("product_name", "category", "brand", "unit", "purchase_price", "selling_price",
+              "stock_quantity", "minimum_stock", "description")
+    after = dict(zip(fields, values))
+    after.pop("purchase_price")      # logged for each company below
+    after.update({k: v for k, v in extra.items() if k != "opening_stock"})
+    rows = find_changes(readable(before), readable(after),
+                        {"sub_category": "Subcategory", "mrp": "MRP", "hsn_code": "HSN Code",
+                         "unit_quantity": "Pack Size", "rack": "Rack / Shelf"})
+    rows += [[f"Purchase price ({company})", f"{saved_prices[company]:,.2f}" if company in saved_prices else "-",
+              f"{price:,.2f}"] for company, (_, price) in changed]
+    save_history(company_id, "products", before["product_id"], rows)
+
+
+@st.dialog("Product Details", width="large")
 def view_popup(p, can_edit, found):
-    rows = [("Product Name", p["product_name"]), ("Main Category", p["category"]),
-            ("Sub Category", p.get("sub_category")), ("Brand Name", p["brand"]), ("Unit Quantity", size(p)),
-            ("Package Type", p.get("package_type")), ("Stock Quantity", p["stock_quantity"]),
-            ("Minimum Stock", p["minimum_stock"]), ("Supplier Name", supplier_names(found)),
-            ("Description", p["description"])]
-    for title, value in rows:
-        st.write(f"**{title}:** {'-' if value in (None, '') else value}")
+    company_id = p["company_id"]
+    tabs = st.tabs(["Details", "Files", "Stock", "Batches & Serials", "Prices", "Barcode"])
+    with tabs[0]:
+        details(p, can_edit, found)
+    with tabs[1]:
+        files_tab(company_id, p, can_edit)
+    with tabs[2]:
+        stock_tab(company_id, p, can_edit)
+    with tabs[3]:
+        tracking_tab(company_id, p, can_edit)
+    with tabs[4]:
+        prices_tab(company_id, p, can_edit)
+    with tabs[5]:
+        barcode_tab(company_id, p, can_edit)
 
+
+def files_tab(company_id, p, can_edit):
+    folder = FILES / str(company_id) / "product" / str(p["product_id"])
+    for path in sorted(folder.glob("*")):
+        if path.suffix.lower() in (".png", ".jpg", ".jpeg"):
+            st.image(str(path), width=220, caption=path.name)
+    attachments(company_id, "product", p["product_id"], can_edit)
+
+
+def stock_tab(company_id, p, can_edit):
+    key = p["product_id"]
+    lines = [x for x in inv.stock_by_location(company_id) if x["product_id"] == key]
+    st.dataframe([{"Warehouse": x["warehouse"], "Current": x["stock"], "Damaged": x["damaged"],
+                   "Reserved": x["reserved"], "Available": x["available"]} for x in lines], hide_index=True)
+    if can_edit:
+        st.markdown("##### Stock adjustment")
+        places = {x["warehouse"]: x["warehouse_id"] for x in lines}
+        places.update({w["name"]: w["warehouse_id"] for w in inv.get_warehouses(company_id) if w["is_active"]})
+        col1, col2, col3 = st.columns(3)
+        place = col1.selectbox("At warehouse", list(places), key=f"aw_{key}")
+        way = col2.selectbox("Change", ["Add", "Remove"], key=f"ac_{key}")
+        amount = col3.number_input("Quantity", min_value=0.0, format="%g", key=f"aq_{key}")
+        reason = st.text_input("Reason for adjustment", max_chars=300, key=f"ar_{key}").strip()
+        if st.button("Adjust stock", key=f"ab_{key}", disabled=not (amount and reason)):
+            saved, message = inv.adjust_stock(company_id, key, places[place],
+                                              amount if way == "Add" else -amount, reason, date.today())
+            if saved:
+                done(message)
+            st.error(message)
+    st.markdown("##### Stock movement history")
+    rows = inv.get_movements(company_id, date(2000, 1, 1), date.today(), key)
+    if rows:
+        st.dataframe(rows, hide_index=True)
+    else:
+        st.info("No stock movements yet.")
+
+
+def tracking_tab(company_id, p, can_edit):
+    key = p["product_id"]
+    st.write(f"**Warranty:** {p.get('warranty_months') or 0} months. {p.get('warranty_terms') or ''}")
+    if p.get("track_batch") or p.get("track_expiry"):
+        st.markdown("##### Batches and expiry")
+        rows = [b for b in inv.get_batches(company_id) if b["product_id"] == key]
+        st.dataframe([{"Batch": b["batch_no"] or "-", "Expiry": str(b["expiry_date"] or "-"),
+                       "Quantity": float(b["quantity"]), "Left": float(b["remaining"])} for b in rows], hide_index=True)
+        if can_edit:
+            st.caption("A batch is a record only. It does not change the stock.")
+            col1, col2, col3 = st.columns(3)
+            number = col1.text_input("Batch number", max_chars=100, key=f"bn_{key}").strip()
+            expiry = col2.date_input("Expiry date", None, key=f"be_{key}")
+            amount = col3.number_input("Batch quantity", min_value=0.0, format="%g", key=f"bq_{key}")
+            if st.button("Add batch", key=f"bb_{key}"):
+                if not amount or (p.get("track_batch") and not number) or (p.get("track_expiry") and not expiry):
+                    st.warning("Enter the quantity and the batch number or expiry date.")
+                elif inv.add_batch(company_id, key, number, expiry, amount):
+                    done("Batch added.")
+    if p.get("track_serial"):
+        st.markdown("##### Serial numbers")
+        rows = inv.get_serials(company_id, key)
+        st.dataframe([{"Serial number": r["serial_no"], "Status": r["status"], "Purchase bill": r["bill_number"] or "-",
+                       "Sale bill": r["sale_bill"] or "-"} for r in rows], hide_index=True)
+        if can_edit:
+            text = st.text_area("Add serial numbers, one on each line", key=f"sn_{key}")
+            if st.button("Add serials", key=f"sb_{key}"):
+                new = dict.fromkeys(line.strip()[:100] for line in text.splitlines() if line.strip())
+                have = {r["serial_no"] for r in rows}
+                added = sum(bool(inv.add_row("product_serials", {"company_id": company_id, "product_id": key,
+                                                                 "serial_no": s, "status": "In stock"}))
+                            for s in new if s not in have)
+                done(f"{added} serial numbers added.")
+            if rows:
+                by_number = {r["serial_no"]: r["serial_id"] for r in rows}
+                col1, col2 = st.columns(2)
+                picked = col1.selectbox("Serial number", list(by_number), index=None, key=f"sp_{key}")
+                status = col2.selectbox("New status", ["In stock", "Sold", "Returned", "Damaged"], key=f"ss_{key}")
+                if st.button("Change serial status", key=f"sc_{key}", disabled=not picked):
+                    inv.update_row("product_serials", "serial_id", company_id, by_number[picked], {"status": status})
+                    done("Serial number updated.")
+    if not (p.get("track_batch") or p.get("track_expiry") or p.get("track_serial")):
+        st.info("Turn on batch, expiry or serial tracking by editing the product.")
+
+
+def prices_tab(company_id, p, can_edit):
+    key = p["product_id"]
+    if can_edit:
+        st.markdown("##### Supplier price comparison")
+        latest = {}
+        for h in company_prices(company_id, key):     # newest first
+            latest.setdefault(h["company_name"], (float(h["purchase_price"]), str(h["day"])[:10]))
+        if latest:
+            best = min(price for price, _ in latest.values())
+            st.dataframe([{"Supplier": firm, "Latest price (₹)": price, "Date": day,
+                           "Cheapest": "✅" if price == best else ""}
+                          for firm, (price, day) in sorted(latest.items(), key=lambda x: x[1][0])], hide_index=True)
+        else:
+            st.info("No supplier prices yet.")
+    st.markdown("##### Custom customer prices")
+    rows = inv.get_customer_prices(company_id, key)
+    st.dataframe([{"Customer": r["customer_name"], "Phone": r["customer_phone"], "Price (₹)": float(r["price"])}
+                  for r in rows], hide_index=True)
+    st.caption("Billing uses this price when the name and mobile number match.")
+    if can_edit:
+        col1, col2, col3 = st.columns(3)
+        name = col1.text_input("Customer name", max_chars=100, key=f"cn_{key}").strip()
+        phone = col2.text_input("Customer phone", max_chars=20, key=f"cp_{key}").strip()
+        price = col3.number_input("Special price (₹)", min_value=0.0, key=f"cv_{key}")
+        if st.button("Save customer price", key=f"cs_{key}", disabled=not (name and price)):
+            same = next((r for r in rows if (r["customer_name"].lower(), r["customer_phone"]) == (name.lower(), phone)),
+                        None)
+            if same:
+                inv.update_row("customer_prices", "price_id", company_id, same["price_id"], {"price": price})
+            else:
+                inv.add_row("customer_prices", {"company_id": company_id, "product_id": key, "customer_name": name,
+                                                "customer_phone": phone, "price": price})
+            done("Customer price saved.")
+        if rows:
+            names = {f"{r['customer_name']} {r['customer_phone']}".strip(): r["price_id"] for r in rows}
+            picked = st.selectbox("Remove a customer price", list(names), index=None, key=f"cr_{key}")
+            if picked and st.button("Remove", key=f"cx_{key}"):
+                inv.delete_row("customer_prices", "price_id", company_id, names[picked])
+                done("Customer price removed.")
+    st.markdown("##### Price history")
+    price_history(company_id, p, can_edit)
+
+
+def barcode_pdf(code, name, price):
+    buffer = BytesIO()
+    page = canvas.Canvas(buffer, pagesize=(220, 110))
+    page.setFont("Helvetica", 9)
+    page.drawString(10, 95, name[:40])
+    bars = createBarcodeDrawing("Code128", value=code, barHeight=45, barWidth=1.1, humanReadable=True)
+    scale = min(1, 200 / bars.width)
+    page.saveState()
+    page.translate(10, 25)
+    page.scale(scale, 1)
+    renderPDF.draw(bars, page, 0, 0)
+    page.restoreState()
+    page.drawString(10, 8, f"Price: Rs. {float(price or 0):,.2f}")
+    page.save()
+    return buffer.getvalue()
+
+
+def barcode_tab(company_id, p, can_edit):
+    code = p.get("barcode")
+    if not code:
+        st.info("No barcode yet. Edit the product to scan one in, or create one here.")
+        if can_edit and st.button("Create barcode", key=f"mk_{p['product_id']}"):
+            inv.update_row("products", "product_id", company_id, p["product_id"],
+                           {"barcode": f"SWM{company_id}P{p['product_id']:06d}"})
+            done("Barcode created.")
+        return
+    st.write(f"**Barcode:** {code}")
+    if code.isascii():
+        st.download_button("⬇️ Download barcode label", barcode_pdf(code, p["product_name"], p["selling_price"]),
+                           f"barcode_{p['product_id']}.pdf", "application/pdf", on_click="ignore")
+
+
+def details(p, can_edit, found):
+    """Shows only the details that are filled."""
+    specs = json.loads(p.get("specifications") or "{}")
+    rows = [("SKU", f"PRD{p['product_id']:04d}"), ("Product Code", p.get("product_code")),
+            ("Business Type", p.get("business_type")), ("Product Name", p["product_name"]),
+            ("Category", p["category"]), ("Subcategory", p.get("sub_category")), ("Brand", p["brand"]),
+            ("Description", p["description"]),
+            ("Barcode / EAN", p.get("barcode")), ("HSN Code", p.get("hsn_code")),
+            ("Manufacturer", p.get("manufacturer")), ("Country of Origin", p.get("origin")),
+            ("Model / Part Number", p.get("model_number")), ("Pack Size", size(p)),
+            ("Packaging Type", p.get("package_type")), ("Units per Pack", p.get("units_per_pack") or None),
+            *specs.items(),
+            ("Selling Price", money(p.get("selling_price"))), ("Small Shopkeeper Price", money(p.get("retail_price"))),
+            ("MRP", money(p.get("mrp"))), ("Direct Customer Price", money(p.get("direct_price"))),
+            ("Tax Rate (%)", p.get("tax_rate")), ("Tax Pricing", p.get("tax_pricing")),
+            ("Opening Stock", p.get("opening_stock")),
+            ("Stock Quantity", p["stock_quantity"]), ("Minimum Stock", p["minimum_stock"] or None),
+            ("Maximum Stock", p.get("maximum_stock") or None),
+            ("Warehouse", p.get("warehouse")), ("Rack / Shelf", p.get("rack")),
+            ("Tracking", ", ".join(word for field, word in (("track_expiry", "Expiry"), ("track_batch", "Batch"),
+                                   ("track_serial", "Serial"), ("track_warranty", "Warranty")) if p.get(field))),
+            ("Supplier", ", ".join(d["company_name"] for d in found))]
     if can_edit:
         latest = {}
         for h in company_prices(p["company_id"], p["product_id"]):     # newest first
             latest.setdefault(h["company_name"], h["purchase_price"])
-        for firm, price in latest.items():
-            st.write(f"**Purchase price from {firm}:** ₹{float(price):,.2f}")
-    st.write(f"**Selling Price:** ₹{float(p['selling_price'] or 0):,.2f}")
+        rows += [(f"Purchase price from {firm}", money(price)) for firm, price in latest.items()]
+    for title, value in rows:
+        if value not in (None, ""):
+            st.write(f"**{title}:** {value}")
+
+    show_history(p["company_id"], "products", p["product_id"], hide="" if can_edit else "Purchase price")
 
 
-@st.dialog("Price History", width="large")
-def history_popup(company_id, p, can_edit):
-    st.subheader(p["product_name"])
+def money(value):
+    return f"₹{float(value):,.2f}" if value else None
+
+
+def price_history(company_id, p, can_edit):
     selling = [(str(h["changed_date"])[:10], 1, float(h["selling_price"] or 0))
                for h in reversed(get_price_history(company_id, p["product_id"]))]
     bought = {}
@@ -280,14 +743,34 @@ def history_popup(company_id, p, can_edit):
         st.dataframe(rows, hide_index=True)
 
 
-@st.dialog("Delete Product")
-def delete_popup(company_id, p):
-    st.write(f"Delete **{p['product_name']}**? This cannot be undone.")
+def summary_cards(company_id):
+    c = stock_counts(company_id)
+    return [("Total products", int(c["total"])), ("Low stock", int(c["low"] or 0)),
+            ("Out of stock", int(c["empty"] or 0)), ("Active products", int(c["active"] or 0))]
 
-    if st.button("Yes, delete", type="primary"):
-        if product_is_used(company_id, p["product_id"]):
-            st.error("This product has sales or purchases, so it can't be deleted.")
-        elif delete_product(p["product_id"], company_id):
-            done("Product deleted.")
-        else:
-            st.error("Could not delete.")
+
+def extra_tools(company_id):
+    with st.expander("Export products and bulk update prices or stock"):
+        table = pd.DataFrame(inv.price_list(company_id))
+        if table.empty:
+            return
+        for name in ("new_purchase_price", "new_selling_price", "new_stock"):
+            table[name] = ""
+        st.download_button("Export CSV", table.to_csv(index=False), "products.csv", "text/csv")
+        if not can("Products", "Edit"):
+            return
+        upload = st.file_uploader("Fill the new_ columns and upload", ["csv"])
+        if upload and st.button("Apply changes"):
+            try:
+                changed = inv.apply_updates(company_id, pd.read_csv(upload, dtype=str, keep_default_na=False))
+                st.success(f"{changed} products updated.")
+            except (ValueError, KeyError, DatabaseError) as error:
+                st.error(f"Nothing was changed. {error}")
+
+
+def products_page(company_id):
+    header(company_id, "Products", "Product catalogue, stock visibility, pricing and information.")
+    kpi_cards(summary_cards(company_id))
+    products_page_content(company_id)
+    extra_tools(company_id)
+    stock_ledger(company_id)

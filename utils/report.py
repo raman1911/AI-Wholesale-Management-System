@@ -13,11 +13,12 @@ from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from database import get_products
+from database.billing_db import opening_balances
 from database.purchases_db import get_bills
 from database.report_db import get_sale_lines, get_money_received
 from database.sale_bills_db import get_sale_bills
 from utils.invoice import header, BLUE
-from utils.suppliers import label
+from utils.suppliers import label, active
 
 
 def period(kind, day):
@@ -71,10 +72,11 @@ def build_report(company_id, kind, day):
         trend[str(x["sale_date"])[:size]] += float(x["total_amount"])
 
     sold_ids = {x["product_id"] for x in sold}
-    low = [p for p in products if p["stock_quantity"] <= p["minimum_stock"]]
+    low = [p for p in active(products) if p["stock_quantity"] <= p["minimum_stock"]]
     unsold = [p for p in products if p["stock_quantity"] > 0 and p["product_id"] not in sold_ids]
     to_collect = sum(b["left"] for b in bills)
     to_pay = sum(max(float(b["total"]) - float(b["paid"]), 0) for b in purchases)
+    to_pay += sum(r["left"] for r in opening_balances(company_id).values())
     data = {"kind": kind, "title": f"{kind} Business Report - {title}", "now": now, "before": before,
             "trend": sorted(trend.items()), "products": ranked(sold, "item", "total_amount"),
             "categories": ranked(sold, "category", "total_amount"),
