@@ -16,5 +16,4 @@ scikit-learn
 # Charts and PDF
 matplotlib
 seaborn
-altair
 reportlab

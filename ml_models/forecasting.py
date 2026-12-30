@@ -7,11 +7,21 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor, HistGradientBoostingRegressor
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import average_precision_score, precision_recall_fscore_support, roc_auc_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 TEST_DAYS = 28
+# Holi, Dussehra and Diwali. Add each new year's dates, and any local festival that moves your sales.
+FESTIVALS = pd.to_datetime(["2025-03-14", "2025-10-02", "2025-10-20",
+                            "2026-03-04", "2026-10-20", "2026-11-08",
+                            "2027-03-23", "2027-10-09", "2027-10-29"])
+
+
+def _festival(date):
+    """[days until the next festival (up to 30), days since the last one (up to 7)]."""
+    gaps = (FESTIVALS - date).days
+    return [min([g for g in gaps if g >= 0] + [30]), min([-g for g in gaps if g < 0] + [7])]
 
 
 def daily_table(df, key, value):
@@ -24,25 +34,39 @@ def daily_table(df, key, value):
 
 
 def _features(past, date):
-    """past: that series' earlier daily values."""
-    return [date.dayofweek, date.day, date.month, past[-1], past[-7], past[-7:].mean(), past[-28:].mean()]
+    """past: that series' earlier daily values (at least 28)."""
+    angle = 2 * np.pi * date.dayofyear / 365.25
+    return [*past[-7:], past[-14], past[-21], past[-28],          # demand on earlier days
+            past[-7:].mean(), past[-28:].mean(),                  # 7 and 28 day averages
+            date.dayofweek, date.day, date.month,
+            np.sin(angle), np.cos(angle),                         # season: 31 Dec is next to 1 Jan
+            *_festival(date)]
 
 
 def _learn(table, days, model):
+    """One model for all series, forecasting one day at a time."""
     X, y = [], []
     for column in table:
-        values = table[column].to_numpy()
-        for i in range(28, len(values)):
+        values = table[column].to_numpy(dtype=float)
+        sold = np.flatnonzero(values)
+        if not len(sold):
+            continue
+        # The zeros before a product's first sale are not real demand, so do not learn from them.
+        for i in range(max(28, sold[0] + 1), len(values)):
             X.append(_features(values[:i], table.index[i]))
             y.append(values[i])
+    if sum(y) <= 0:
+        return _average(table, days)
     model.fit(X, y)
-    history = {c: list(table[c]) for c in table}
+    history = {c: list(table[c].astype(float)) for c in table}
     dates = pd.date_range(table.index[-1] + pd.Timedelta(days=1), periods=days)
     for date in dates:
-        rows = [_features(np.array(history[c]), date) for c in table]
+        rows = [_features(np.array(history[c][-28:]), date) for c in table]
         for column, value in zip(table, model.predict(rows)):
-            history[column].append(max(0.0, value))
-    return pd.DataFrame({c: history[c][-days:] for c in table}, index=dates)
+            history[column].append(max(0.0, value))      # used as the next day's history
+    result = pd.DataFrame({c: history[c][-days:] for c in table}, index=dates)
+    result.loc[:, table.sum() == 0] = 0.0     # nothing sold yet, so no demand to forecast
+    return result
 
 
 def _average(table, days):
@@ -78,7 +102,7 @@ def forecast(table, days=30):
         return pd.DataFrame(), None
     if len(table) < 84:
         return _average(table, days), None
-    folds = min(3, (len(table) - 56) // TEST_DAYS)
+    folds = min(6, (len(table) - 56) // TEST_DAYS)
     errors, actual = {name: [] for name in METHODS}, []
     for k in range(folds, 0, -1):
         cut = len(table) - k * TEST_DAYS
@@ -92,24 +116,40 @@ def forecast(table, days=30):
     error = errors[best]
     scores = {"Model": best, "Test windows": folds, "MAE": np.abs(error).mean(),
               "RMSE": np.sqrt((error ** 2).mean()),
-              "WAPE %": np.abs(error).sum() / actual.sum() * 100 if actual.sum() else np.nan}
+              "WAPE %": np.abs(error).sum() / actual.sum() * 100 if actual.sum() else np.nan,
+              **{f"MAE: {name}": np.abs(e).mean() for name, e in errors.items()}}
+    baseline = np.abs(errors["28-day average"]).mean()
+    scores["Better than 28-day average %"] = (1 - scores["MAE"] / baseline) * 100 if baseline else 0.0
+    sold = actual.sum(axis=0)
+    scores["by_series"] = pd.DataFrame({
+        "MAE": np.abs(error).mean(axis=0),
+        "28-day average MAE": np.abs(errors["28-day average"]).mean(axis=0),
+        "WAPE %": np.abs(error).sum(axis=0) / np.where(sold, sold, np.nan) * 100}, index=table.columns)
     low, high = np.quantile(-error, [0.1, 0.9], axis=0)
     scores["range"] = pd.DataFrame([low, high], index=["low", "high"], columns=table.columns)
     return METHODS[best](table, days), scores
 
 
 def repurchase(sales):
-    """Chance each customer buys in the next 30 days. Returns (Series, test AUC) or (None, None)."""
+    """Chance each customer buys in the next 30 days. Returns (Series, test scores) or (None, None)."""
     df = sales.assign(day=sales.sale_date.dt.normalize())
     visits = df.groupby(["customer", "day"]).total_amount.sum().reset_index()
     if visits.empty:
         return None, None
 
     def snapshot(date):
-        past = visits[visits.day < date].groupby("customer")
-        return pd.DataFrame({"since_last": (date - past.day.max()).dt.days,
-                             "since_first": (date - past.day.min()).dt.days,
-                             "visits": past.size(), "spend": past.total_amount.mean()})
+        before = visits[visits.day < date]
+        past = before.groupby("customer")
+        frame = pd.DataFrame({"since_last": (date - past.day.max()).dt.days,
+                              "tenure": (date - past.day.min()).dt.days,
+                              "visits": past.size(), "total_spend": past.total_amount.sum(),
+                              "average_order": past.total_amount.mean()})
+        recent = before[before.day >= date - pd.Timedelta(days=30)].groupby("customer").total_amount.sum()
+        frame["recent_spend"] = recent.reindex(frame.index).fillna(0)
+        frame["visits_per_month"] = frame.visits / frame.tenure * 30
+        # average days between orders; a single order counts as its whole age
+        frame["usual_gap"] = ((frame.tenure - frame.since_last) / (frame.visits - 1)).where(frame.visits > 1, frame.tenure)
+        return frame
 
     today = pd.Timestamp.today().normalize()
     frames = []
@@ -126,8 +166,13 @@ def repurchase(sales):
         return None, None
     model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
     model.fit(train.drop(columns="bought"), train.bought)
-    auc = roc_auc_score(test.bought, model.predict_proba(test.drop(columns="bought"))[:, 1])
+    chance = model.predict_proba(test.drop(columns="bought"))[:, 1]
+    precision, recall, f1, _ = precision_recall_fscore_support(test.bought, chance >= 0.5,
+                                                               average="binary", zero_division=0)
+    scores = {"ROC-AUC": roc_auc_score(test.bought, chance),
+              "PR-AUC": average_precision_score(test.bought, chance),
+              "Precision": precision, "Recall": recall, "F1": f1, "Share who bought": test.bought.mean()}
     everything = pd.concat(frames)
     model.fit(everything.drop(columns="bought"), everything.bought)
     now = snapshot(today + pd.Timedelta(days=1))
-    return pd.Series(model.predict_proba(now)[:, 1], index=now.index), auc
+    return pd.Series(model.predict_proba(now)[:, 1], index=now.index), scores

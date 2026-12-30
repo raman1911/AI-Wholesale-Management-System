@@ -1,6 +1,10 @@
 import numpy as np
 import pandas as pd
+import seaborn as sns
 import streamlit as st
+from matplotlib.dates import DateFormatter
+from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter
 from datetime import date, timedelta
 
 from dashboard.advisor import smart_advisor
@@ -11,8 +15,8 @@ from database.sales_prediction_db import get_sales_predictions, save_sales_predi
 from database.utils_db import _fetch_all
 
 from ml_models.forecasting import daily_table, forecast, repurchase
-from ml_models.recommendation import generate_business_recommendations
-from utils.dashboard_charts import header
+from ml_models.recommendation import business_insights
+from utils.dashboard_charts import header, short
 
 
 MONEY = "₹{:,.0f}".format
@@ -28,8 +32,10 @@ def _load(sql, company_id, date_col, numbers):
 
 
 def load_data(company_id, products):
-    sales = _load("SELECT product_id, customer_name, customer_phone, quantity, total_amount, sale_date "
-                  "FROM sales WHERE company_id=%s", company_id, "sale_date", ["quantity", "total_amount"])
+    sales = _load("SELECT s.product_id, s.bill_number, s.customer_name, s.customer_phone, b.customer_type, "
+                  "s.quantity, s.total_amount, s.sale_date FROM sales s LEFT JOIN sale_bills b "
+                  "ON b.company_id=s.company_id AND b.bill_number=s.bill_number WHERE s.company_id=%s",
+                  company_id, "sale_date", ["quantity", "total_amount"])
     buys = _load("SELECT t.product_id, s.company_name, t.quantity, t.purchase_price, t.total_amount, t.purchase_date "
                  "FROM purchases t LEFT JOIN suppliers s ON s.supplier_id=t.supplier_id WHERE t.company_id=%s",
                  company_id, "purchase_date", ["quantity", "purchase_price", "total_amount"])
@@ -52,6 +58,26 @@ def _monthly(df, date_col, value):
     return df.set_index(date_col)[value].resample("MS").sum()
 
 
+def _lines(frame, dates="%d %b"):
+    """Line chart of a table indexed by date, one line per column."""
+    if frame.empty:
+        st.caption("No data.")
+        return
+    figure = Figure(figsize=(10, 3.4), layout="constrained")
+    ax = figure.subplots()
+    frame = frame.rename_axis(None).astype(float)
+    sns.lineplot(data=frame, ax=ax, dashes=False, marker="o" if len(frame) <= 31 else None)
+    if len(frame) <= 12:     # one label per point, so none repeats
+        ax.set_xticks(frame.index)
+    ax.xaxis.set_major_formatter(DateFormatter(dates))
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: short(value)))
+    ax.tick_params(labelsize=9)
+    ax.grid(axis="y", alpha=0.3)
+    ax.legend(frameon=False, fontsize=9)
+    sns.despine(ax=ax)
+    st.pyplot(figure)
+
+
 def _table(df):
     st.dataframe(df)
 
@@ -62,13 +88,13 @@ def _recent(df, date_col, days, back=0):
 
 
 @st.cache_data(ttl=3600, show_spinner="Training forecast model...")
-def _predict(df, key, value):
-    return forecast(daily_table(df, key, value))
+def _predict(df, key, value, days=30):
+    return forecast(daily_table(df, key, value), days)
 
 
 def _on_date(df, key, value, series, when):
     """Forecast for one series on one day, up to 90 days ahead."""
-    future, _ = forecast(daily_table(df, key, value), 90)
+    future, _ = _predict(df, key, value, 90)
     day = pd.Timestamp(when)
     if series not in future or day not in future.index:
         return None
@@ -85,8 +111,8 @@ def overview(sales, buys, costs, items):
     b.metric("Purchases, last 30 days", MONEY(_recent(buys, "purchase_date", 30).total_amount.sum()))
     c.metric("Estimated gross profit, 30 days", MONEY(now.profit.sum()))
     st.subheader("Monthly sales and purchases")
-    st.line_chart(pd.DataFrame({"Sales": _monthly(sales, "sale_date", "total_amount"),
-                                "Purchases": _monthly(buys, "purchase_date", "total_amount")}).fillna(0))
+    _lines(pd.DataFrame({"Sales": _monthly(sales, "sale_date", "total_amount"),
+                                "Purchases": _monthly(buys, "purchase_date", "total_amount")}).fillna(0), "%b %Y")
     low = int((items.stock_quantity <= items.minimum_stock).sum())
     if low:
         st.warning(f"{low} products are at or below minimum stock.")
@@ -95,9 +121,9 @@ def overview(sales, buys, costs, items):
 def sales_purchases(sales, buys):
     step = st.radio("Show by", ["Daily", "Weekly", "Monthly", "Yearly"], index=2, horizontal=True)
     rule = {"Daily": "D", "Weekly": "W", "Monthly": "MS", "Yearly": "YS"}[step]
-    st.line_chart(pd.DataFrame({
+    _lines(pd.DataFrame({
         "Sales": sales.set_index("sale_date").total_amount.resample(rule).sum(),
-        "Purchases": buys.set_index("purchase_date").total_amount.resample(rule).sum()}).fillna(0))
+        "Purchases": buys.set_index("purchase_date").total_amount.resample(rule).sum()}).fillna(0), {"MS": "%b %Y", "YS": "%Y"}.get(rule, "%d %b %y"))
     st.subheader("Revenue forecast, next 30 days")
     future, scores = _predict(sales.assign(series="Revenue"), "series", "total_amount")
     if future.empty:
@@ -108,8 +134,9 @@ def sales_purchases(sales, buys):
             # Daily low and high from past test errors.
             band = scores["range"]["Revenue"]
             future = future.assign(Low=(future.Revenue + band.low).clip(lower=0), High=future.Revenue + band.high)
-        st.line_chart(future)
-        st.caption(f"Model: {scores['Model']}" if scores else "Short history: using the recent average.")
+        _lines(future)
+        st.caption(f"Model: {scores['Model']}. Low and High show past test errors, not a guaranteed range."
+                   if scores else "Short history: using the recent average.")
     st.subheader("Best-selling products")
     _table(sales.groupby("product")[["quantity", "total_amount"]].sum().nlargest(10, "total_amount"))
 
@@ -156,11 +183,12 @@ def customers(sales):
     gaps = known.assign(day=known.sale_date.dt.normalize(), phone=known.customer_phone.fillna(""))
     gaps = gaps.groupby(["customer", "phone"]).day.apply(lambda d: d.drop_duplicates().sort_values().diff().dt.days.median())
     view["next_purchase"] = (view.last_purchase.dt.normalize() + pd.to_timedelta(gaps.to_numpy(), unit="D")).where(view.purchase_days >= 3)
-    chance, auc = repurchase(known)
+    chance, scores = repurchase(known)
     if chance is not None:
         best = view.index.get_level_values("customer").map(chance)
         view["buy_in_30_days_%"] = (best.to_numpy(dtype=float) * 100).round()
-        st.caption(f"Repurchase model test score (AUC, 0.5 is guessing, 1 is perfect): {auc:.2f}")
+        st.caption("Repurchase model, tested on the last 30 days: "
+                   + ", ".join(f"{name} {value:.2f}" for name, value in scores.items()))
     _table(view.sort_values("revenue", ascending=False))
 
 
@@ -181,8 +209,8 @@ def profitability(sales, costs):
     a.metric("Gross profit (estimate)", MONEY(gross))
     b.metric("Net profit (estimate)", MONEY(gross - spent))
     c.metric("Gross margin", f"{gross / revenue * 100 if revenue else 0:.1f}%")
-    st.line_chart((_monthly(sales, "sale_date", "profit").sub(
-        _monthly(costs, "expense_date", "amount"), fill_value=0)).rename("Net profit"))
+    _lines((_monthly(sales, "sale_date", "profit").sub(
+        _monthly(costs, "expense_date", "amount"), fill_value=0)).rename("Net profit").to_frame(), "%b %Y")
     for label, key in (("By product", "product"), ("By category", "category")):
         st.subheader(label)
         _table(sales.groupby(key)[["total_amount", "profit"]].sum().sort_values("profit", ascending=False))
@@ -194,16 +222,22 @@ def profitability(sales, costs):
 
 def history(company_id, sales):
     st.subheader("Forecast model accuracy (last 28 days)")
-    rows = []
+    rows, per_product = [], None
     for name, df, key, value in (("Revenue", sales.assign(series="Revenue"), "series", "total_amount"),
                                  ("Product demand", sales, "product_id", "quantity")):
         scores = _predict(df, key, value)[1]
         if scores:
-            rows.append({"Forecast": name, **{k: v for k, v in scores.items() if k != "range"}})
+            rows.append({"Forecast": name, **{k: v for k, v in scores.items() if k not in ("range", "by_series")}})
+            if key == "product_id":
+                per_product = scores["by_series"]
     if rows:
         _table(pd.DataFrame(rows))
     else:
         st.info("Accuracy needs at least 12 weeks of sales.")
+    if per_product is not None:
+        st.subheader("Demand accuracy by product")
+        names = sales.drop_duplicates("product_id").set_index("product_id")["product"]
+        _table(per_product.rename(index=names))
     for title, rows, date_col, predicted, actual in (
             ("Demand", get_demand_predictions(company_id), "forecast_date", "predicted_quantity", "quantity"),
             ("Sales", get_sales_predictions(company_id), "prediction_date", "predicted_sales", "total_amount")):
@@ -328,20 +362,33 @@ def business_analytics_page_content(company_id):
 
         product_id = product_options[selected_product]
 
+        product = next(p for p in products if p["product_id"] == product_id)
+        selling_price = st.number_input(
+            "Selling Price per Unit (₹)",
+            min_value=0.0,
+            value=float(product.get("selling_price") or 0),
+            step=1.0,
+            key=f"sales_price_{product_id}"
+        )
+
         if st.button("Forecast Sales", key="forecast_sales_button"):
             try:
-                predicted_sales = _on_date(sales, "product_id", "total_amount", product_id, prediction_date)
+                units = _on_date(sales, "product_id", "quantity", product_id, prediction_date)
 
-                if predicted_sales is None:
+                if units is None:
                     st.warning(
                         "Not enough historical sales data for this product. "
                         "This product needs at least one sale before today."
                     )
+                elif selling_price <= 0:
+                    st.warning("Enter a selling price greater than zero.")
                 else:
-                    st.success(f"Expected Revenue: ₹{predicted_sales:,.2f}")
-                    units = _on_date(sales, "product_id", "quantity", product_id, prediction_date) or 0
-                    save_sales_prediction(company_id, product_id, prediction_date, round(units),
-                                          predicted_sales / units if units else 0, predicted_sales)
+                    units = round(units)
+                    predicted_sales = round(units * selling_price, 2)
+                    st.success(f"Expected Revenue: ₹{predicted_sales:,.2f} "
+                               f"({units} units × ₹{selling_price:,.2f})")
+                    save_sales_prediction(company_id, product_id, prediction_date, units,
+                                          selling_price, predicted_sales)
                     st.info(
                         f"For {selected_product} on "
                         f"{prediction_date.strftime('%d-%m-%Y')}"
@@ -352,22 +399,14 @@ def business_analytics_page_content(company_id):
 
     with tab3:
         st.subheader("Business Recommendations")
-        st.write(
-            "Analyze sales and inventory data to generate useful "
-            "business recommendations."
-        )
-
-        if st.button("Generate Recommendations", key="recommendation_button"):
-            try:
-                recommendations = generate_business_recommendations(company_id)
-                if recommendations:
-                    for recommendation in recommendations:
-                        st.info(f"{recommendation}")
-                else:
-                    st.success("No special recommendations at the moment.")
-
-            except Exception as e:
-                st.error(f"Could not generate recommendations: {e}")
+        future, _ = _predict(sales, "product_id", "quantity")
+        insights = business_insights(sales, items, future.sum() if not future.empty else pd.Series(dtype=float))
+        for title, table in insights.items():
+            st.markdown(f"**{title}**")
+            if table.empty:
+                st.caption("Nothing to suggest from the current data.")
+            else:
+                st.dataframe(table, hide_index=True)
 
     with tabs[7]:
         history(company_id, sales)

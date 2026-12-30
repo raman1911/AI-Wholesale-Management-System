@@ -15,7 +15,7 @@ from database.expense_db import (add_expense, update_expense, get_expenses, get_
                                  set_repeat, period_key, NO_REPEAT, MONTHLY, WEEKLY, YEARLY)
 from database.utils_db import _fetch_all
 from utils.access import can
-from utils.dashboard_charts import FILES, attachments, header, kpi_cards
+from utils.dashboard_charts import FILES, attachments, bar_chart, header, kpi_cards
 from utils.invoice import header as company_header
 from utils.payments import modes
 from utils.records import find_changes, save_history, show_history
@@ -97,7 +97,7 @@ def category_report(company_id, shown):
         return
     table.sort(key=lambda r: -r["Amount"])
     report_table(company_id, "Category-wise expenses", table, "category_expenses")
-    st.bar_chart(table, x="Category", y="Amount")
+    st.pyplot(bar_chart([r["Category"] for r in table], [float(r["Amount"]) for r in table]))
 
 
 def summaries(company_id, live):
@@ -117,7 +117,8 @@ def summaries(company_id, live):
         table = totals_by(picked, "Year", lambda r: str(r["expense_date"].year))
         title, name = "Yearly expense summary", "expenses_yearly"
     report_table(company_id, title, table, name)
-    st.bar_chart(table, x=view.replace("ly", ""), y="Amount", sort=False)
+    labels = [r["Month"][-3:] if view == "Monthly" else r["Year"] for r in table]     # "2026-01 Jan" -> "Jan"
+    st.pyplot(bar_chart(labels, [float(r["Amount"]) for r in table]))
 
 
 def get_expense_log(company_id):

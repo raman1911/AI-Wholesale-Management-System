@@ -2,8 +2,9 @@
 from datetime import date
 from io import StringIO
 
-import altair as alt
+import seaborn as sns
 import streamlit as st
+from matplotlib.figure import Figure
 
 from database.auth_db import get_company_details
 from database.report_db import save_report, list_reports, get_report_pdf
@@ -11,28 +12,45 @@ from utils.report import build_report, report_pdf, summary_rows
 from utils.dashboard_charts import header
 from utils.dashboard_charts import kpi_cards
 from utils.dashboard_charts import short_money
+from utils.dashboard_charts import GREY, VIOLET, bar_chart, short
 from database.billing_db import query_value
 from database.inventory_db import stock_counts
 
 
 def bars(rows, title):
+    """Horizontal bars, the largest at the top."""
     st.markdown(f"##### {title}")
     if not rows:
         st.caption("No data.")
         return
-    chart = alt.Chart(alt.Data(values=[{"name": k, "amount": v} for k, v in rows])).mark_bar().encode(
-        x=alt.X("amount:Q", title="₹"), y=alt.Y("name:N", sort="-x", title=None), tooltip=["name:N", "amount:Q"])
-    st.altair_chart(chart, use_container_width=True)
+    rows = sorted(rows, key=lambda r: float(r[1]), reverse=True)
+    names, values = [str(k) for k, _ in rows], [float(v) for _, v in rows]
+    figure = Figure(figsize=(5, 0.4 * len(rows) + 0.8), layout="constrained")
+    ax = figure.subplots()
+    sns.barplot(x=values, y=names, color=VIOLET, orient="h", ax=ax)
+    ax.bar_label(ax.containers[0], labels=[short(v) for v in values], fontsize=8, color=GREY, padding=3)
+    ax.margins(x=0.15)
+    sns.despine(ax=ax, left=True, bottom=True)
+    ax.set_xticks([])
+    ax.set_ylabel("")
+    ax.tick_params(length=0, colors=GREY, labelsize=9)
+    st.pyplot(figure)
 
 
 def donut(rows, title):
     st.markdown(f"##### {title}")
+    rows = [(str(k), float(v)) for k, v in rows if float(v) > 0]     # a pie cannot show zero or less
     if not rows:
         st.caption("No data.")
         return
-    chart = alt.Chart(alt.Data(values=[{"name": k, "amount": v} for k, v in rows])).mark_arc(innerRadius=60).encode(
-        theta="amount:Q", color=alt.Color("name:N", title=None), tooltip=["name:N", "amount:Q"])
-    st.altair_chart(chart, use_container_width=True)
+    total = sum(v for _, v in rows)
+    figure = Figure(figsize=(5, 3.2), layout="constrained")
+    ax = figure.subplots()
+    wedges, _ = ax.pie([v for _, v in rows], colors=sns.color_palette("husl", len(rows)), startangle=90,
+                       counterclock=False, wedgeprops={"width": 0.4, "edgecolor": "white"})
+    ax.legend(wedges, [f"{k}: {short(v)} ({v / total:.0%})" for k, v in rows],
+              loc="center left", bbox_to_anchor=(1, 0.5), frameon=False, fontsize=9)
+    st.pyplot(figure)
 
 
 def reports_page_content(company_id):
@@ -59,7 +77,12 @@ def reports_page_content(company_id):
 
         st.markdown("##### Sales trend")
         if data["trend"]:
-            st.bar_chart([{"Date": k, "Sales": v} for k, v in data["trend"]], x="Date", y="Sales")
+            figure = bar_chart([str(k) for k, _ in data["trend"]], [float(v) for _, v in data["trend"]])
+            figure.set_size_inches(10, 3.2)
+            if len(data["trend"]) > 15:     # too many bars to label each one
+                for text in list(figure.axes[0].texts):
+                    text.remove()
+            st.pyplot(figure)
         else:
             st.caption("No data.")
         col1, col2 = st.columns(2)
