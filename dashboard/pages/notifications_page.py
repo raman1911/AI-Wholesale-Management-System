@@ -1,9 +1,9 @@
 """Notifications Page."""
 import pandas as pd
 import streamlit as st
-from utils.lists import list_controls
+from utils.ui import list_controls
 
-from database import notifications_db as db
+from database import reports_db as db
 from utils.dashboard_charts import header, kpi_cards
 
 

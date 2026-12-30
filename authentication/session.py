@@ -5,8 +5,8 @@ import uuid
 
 import streamlit as st
 
-from database.security_db import add_history, session_state_of
-from database.utils_db import DatabaseError
+from database.users_db import add_history, session_state_of
+from database.core_db import DatabaseError
 
 SESSION_MINUTES = int(os.getenv("SESSION_MINUTES") or 30)
 

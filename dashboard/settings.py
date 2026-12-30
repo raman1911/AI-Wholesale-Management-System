@@ -5,17 +5,30 @@ import re
 import streamlit as st
 
 from authentication.session import end_session
-from database.access_db import (add_log, check_password, company_value_taken, get_my_account, set_password,
-                                update_company_fields, update_user_fields, user_login_email_taken)
-from database.auth_db import get_company_details, login_email_taken, username_taken
-from database.security_db import (add_history, email_code, end_other_sessions, get_contact, owner_id,
-                                  reset_password, use_code)
-from database.utils_db import DatabaseError
-from utils.access import can
-from utils.inventory_ui import card
-from utils.mailer import email_ready
-from utils.notifications import set_timed_success
-from utils.validators import EMAIL, MOBILE, password_problem
+from database.users_db import (
+    add_log,
+    check_password,
+    company_value_taken,
+    get_my_account,
+    set_password,
+    update_company_fields,
+    update_user_fields,
+    user_login_email_taken)
+from database.users_db import get_company_details, login_email_taken, username_taken
+from database.users_db import (
+    add_history,
+    email_code,
+    end_other_sessions,
+    get_contact,
+    owner_id,
+    reset_password,
+    use_code)
+from database.core_db import DatabaseError
+from utils.ui import can
+from utils.ui import card
+from utils.helpers import email_ready
+from utils.ui import set_timed_success
+from utils.helpers import EMAIL, MOBILE, password_problem
 
 PASSWORD_TRIES = 5
 

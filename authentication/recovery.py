@@ -4,11 +4,17 @@ import re
 import streamlit as st
 
 from authentication.session import start_session
-from database.security_db import (change_unverified_email, email_code, find_contact, get_contact,
-                                  mark_verified, reset_password, use_code)
-from database.utils_db import DatabaseError
-from utils.mailer import email_ready
-from utils.validators import EMAIL, password_problem
+from database.users_db import (
+    change_unverified_email,
+    email_code,
+    find_contact,
+    get_contact,
+    mark_verified,
+    reset_password,
+    use_code)
+from database.core_db import DatabaseError
+from utils.helpers import email_ready
+from utils.helpers import EMAIL, password_problem
 
 SENT = "If an account matches, a code has been sent to its email. Check your spam folder too."
 

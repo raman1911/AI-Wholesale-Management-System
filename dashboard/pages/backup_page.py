@@ -6,8 +6,8 @@ import pandas as pd
 import streamlit as st
 
 from authentication.session import end_session
-from database.access_db import check_password
-from database.security_db import add_history
+from database.users_db import check_password
+from database.users_db import add_history
 from services import company_backup as cb
 from utils.dashboard_charts import header, kpi_cards
 

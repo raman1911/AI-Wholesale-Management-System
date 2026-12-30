@@ -5,13 +5,13 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 import streamlit as st
-from utils.lists import list_controls
+from utils.ui import list_controls
 
-from database import cash_bank_db as db
-from database.payment_methods_db import get_methods
-from utils.bank_match import match, read_statement
+from database import finance_db as db
+from database.finance_db import get_methods
+from utils.rules import match, read_statement
 from utils.dashboard_charts import header, kpi_cards, short_money
-from utils.exports import download_row
+from utils.documents import download_row
 
 CATEGORIES = ["Sales", "Purchases", "Expenses", "Salary", "Loan", "Bank charges", "Interest", "Other"]
 

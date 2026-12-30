@@ -1,14 +1,92 @@
-"""Alerts built from saved records, with read marks and preferences for each user."""
+"""reports_db: report_db, dashboard_db, notifications_db in one file."""
+from database.core_db import _execute_commit, _fetch_all, _fetch_one, actor
 from datetime import date, datetime, timedelta
+from utils.rules import suspicious
+from database.billing_db import entries
+from database.users_db import full_history
 
-from utils.login_report import suspicious
 
-from .billing_db import entries
-from .security_db import full_history
-from .utils_db import _execute_commit, _fetch_all
+# ========== report_db ==========
+# Data for reports, and reports saved inside the app.
+
+def get_sale_lines(company_id):
+    return _fetch_all("""SELECT s.sale_date, s.product_id, s.quantity, s.total_amount, p.product_name,
+                         p.category, p.purchase_price, p.unit_quantity, p.unit
+                         FROM sales s LEFT JOIN products p ON p.product_id = s.product_id
+                         WHERE s.company_id=%s""", (company_id,))
+
+
+def get_money_received(company_id, start, end):
+    return _fetch_all("""SELECT mode, SUM(amount) AS amount FROM sale_payments
+                         WHERE company_id=%s AND paid_date BETWEEN %s AND %s GROUP BY mode""",
+                      (company_id, start, end))
+
+
+def save_report(company_id, title, saved_by, pdf):
+    return _execute_commit("INSERT INTO saved_reports(company_id, title, saved_by, pdf, created_by) VALUES(%s,%s,%s,%s,%s)",
+                           (company_id, title, saved_by, pdf, actor()))
+
+
+def list_reports(company_id):
+    return _fetch_all("""SELECT report_id, title, saved_by, saved_at FROM saved_reports
+                         WHERE company_id=%s ORDER BY report_id DESC LIMIT 50""", (company_id,))
+
+
+def get_report_pdf(company_id, report_id):
+    row = _fetch_one("SELECT pdf FROM saved_reports WHERE company_id=%s AND report_id=%s", (company_id, report_id))
+    return bytes(row["pdf"]) if row else b""
+
+
+def get_sales_by_person(company_id, start, end):
+    return _fetch_all("""SELECT created_by AS user_id, COUNT(DISTINCT bill_number) AS bills,
+                         SUM(total_amount) AS sales FROM sales
+                         WHERE company_id=%s AND sale_date BETWEEN %s AND %s GROUP BY created_by""",
+                      (company_id, start, end))
+
+
+# ========== dashboard_db ==========
+# Latest payments for the dashboard. Every query is limited to one company.
+
+def recent_payments(company_id, limit=8):
+    """Money received from customers and money paid to suppliers and for expenses, newest first."""
+    query = """
+        SELECT * FROM (
+            SELECT p.paid_date, 'Received' AS kind, p.mode, p.amount, p.created_at,
+                   (SELECT MAX(s.customer_name) FROM sales s
+                    WHERE s.company_id=p.company_id AND s.bill_number=p.bill_number) AS party
+            FROM sale_payments p WHERE p.company_id=%s
+            UNION ALL
+            SELECT p.paid_date, 'Paid to supplier', p.mode, p.amount, p.created_at, s.company_name
+            FROM purchase_payments p LEFT JOIN suppliers s ON s.supplier_id=p.supplier_id
+            WHERE p.company_id=%s
+            UNION ALL
+            SELECT p.paid_date, 'Expense', p.mode, p.amount, p.created_at, COALESCE(NULLIF(e.payee,''), e.category)
+            FROM expense_payments p JOIN expenses e ON e.expense_id=p.expense_id AND e.company_id=p.company_id
+            WHERE p.company_id=%s
+        ) AS all_payments
+        ORDER BY paid_date DESC, created_at DESC LIMIT %s"""
+    return _fetch_all(query, (company_id, company_id, company_id, limit))
+
+
+def money_totals(company_id, month_start, day):
+    """All money in and out till now, and what customers paid this month."""
+    query = """
+        SELECT
+          (SELECT COALESCE(SUM(amount),0) FROM sale_payments WHERE company_id=%s) AS received,
+          (SELECT COALESCE(SUM(amount),0) FROM purchase_payments WHERE company_id=%s) AS to_suppliers,
+          (SELECT COALESCE(SUM(amount),0) FROM expense_payments WHERE company_id=%s) AS expenses,
+          (SELECT COALESCE(SUM(CASE WHEN kind='Owner withdrawal' THEN -amount ELSE amount END),0)
+             FROM capital_entries WHERE company_id=%s) AS capital,
+          (SELECT COALESCE(SUM(amount),0) FROM sale_payments
+             WHERE company_id=%s AND paid_date BETWEEN %s AND %s) AS received_month"""
+    return _fetch_all(query, (company_id,) * 5 + (month_start, day))[0]
+
+
+# ========== notifications_db ==========
+# Alerts built from saved records, with read marks and preferences for each user.
 
 CATEGORIES = ["Low stock", "Out of stock", "Customer payment", "Supplier payment", "Purchase order",
-              "Goods receiving", "Sales return", "Purchase return", "Expiry", "Payment success", "Payment failure"]
+              "Goods receiving", "Sales return", "Purchase return", "Expiry", "Payment success"]
 ADMIN_CATEGORIES = ["Employee", "Security"]
 
 
@@ -68,11 +146,6 @@ def alerts(company_id, admin):
                                 WHERE company_id=%s AND paid_date>=%s AND amount>0""", since):
             out.append(_alert(f"paid:{table}:{r['payment_id']}", "Payment success", "Info",
                               f"Payment of ₹{r['amount']:,.2f} {label}, bill {r['bill_number']}", r["paid_date"]))
-    for r in _fetch_all("""SELECT failure_id, bill_number, amount, mode, reason, failed_date FROM payment_failures
-                           WHERE company_id=%s AND failed_date>=%s""", since):
-        out.append(_alert(f"failed:{r['failure_id']}", "Payment failure", "Critical",
-                          f"{r['mode'] or 'Payment'} of ₹{r['amount']:,.2f} failed on bill {r['bill_number']}: "
-                          f"{r['reason']}", r["failed_date"]))
     if admin:
         for r in _fetch_all("""SELECT l.leave_id, l.from_date, l.days, u.username, u.name FROM leave_requests l
                 JOIN users u ON u.user_id=l.user_id WHERE l.company_id=%s AND l.status='Pending'""", c):

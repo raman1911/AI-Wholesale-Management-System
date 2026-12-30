@@ -4,17 +4,17 @@ from datetime import date
 
 import pandas as pd
 import streamlit as st
-from utils.lists import list_controls
+from utils.ui import list_controls
 
-from database import customers_db as db
+from database import sales_db as db
 from database.billing_db import entries
-from utils.access import can
+from utils.ui import can
 from utils.dashboard_charts import attachments, header, kpi_cards, ledger, short_money
-from utils.inventory_ui import bar, card, top
-from utils.mailer import email_ready, send_email
-from utils.notifications import set_timed_success, show_timed_success
-from utils.records import find_changes, save_history, show_history, status_form
-from utils.validators import EMAIL, GSTIN, MOBILE, PAN
+from utils.ui import bar, card, top
+from utils.helpers import email_ready, send_email
+from utils.ui import set_timed_success, show_timed_success
+from utils.ui import find_changes, save_history, show_history, status_form
+from utils.helpers import EMAIL, GSTIN, MOBILE, PAN
 
 TYPES = ["Wholesaler", "Shopkeeper", "Direct customer"]
 PRICES = ["Selling price", "Retail price", "Direct price", "MRP", "Special price"]

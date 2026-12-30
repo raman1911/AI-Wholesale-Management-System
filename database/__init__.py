@@ -1,11 +1,17 @@
-from .connection_db import connect_db
-from .auth_db import login_user, register_company, get_company_details
-from .inventory_db import get_products, get_product_by_id, get_low_stock_products, add_product, update_product, delete_product
-from .suppliers_db import get_suppliers
+from .core_db import connect_db
+from .users_db import login_user, register_company, get_company_details
+from .products_db import (
+    get_products,
+    get_product_by_id,
+    get_low_stock_products,
+    add_product,
+    update_product,
+    delete_product)
+from .purchases_db import get_suppliers
 from .purchases_db import get_purchase_orders
-from .sales_db import (get_sales_orders, get_sales_data_for_ml)
-from .demand_prediction_db import save_demand_prediction, get_demand_predictions
-from .sales_prediction_db import save_sales_prediction, get_sales_predictions
+from .sales_db import get_sales_orders, get_sales_data_for_ml
+from .sales_db import save_demand_prediction, get_demand_predictions
+from .sales_db import save_sales_prediction, get_sales_predictions
 
 __all__ = [
     "connect_db",

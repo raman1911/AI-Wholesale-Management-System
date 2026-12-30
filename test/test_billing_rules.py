@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import utils.access
-from database.auth_db import next_failure
-from utils.gst import check_digit_ok, line_taxes, price_parts, split_gst
-from utils.numbers import money
-from utils.pricing import price_for
+import utils.ui
+from database.users_db import next_failure
+from utils.helpers import check_digit_ok, line_taxes, price_parts, split_gst
+from utils.helpers import money
+from utils.helpers import price_for
 
 
 def line(price, quantity, rate, inclusive=False):
@@ -50,8 +50,8 @@ assert [next_failure(4, n)[4] for n in (0, 1, 10)] == [60, 300, 3600]
 # Permissions
 def can_as(role, page, action="View", permissions=None):
     user = {"role": role, "permissions": permissions}
-    utils.access.st = SimpleNamespace(session_state={"user": user})
-    return utils.access.can(page, action)
+    utils.ui.st = SimpleNamespace(session_state={"user": user})
+    return utils.ui.can(page, action)
 
 
 assert can_as("Admin", "Sales", "Cancel bill")

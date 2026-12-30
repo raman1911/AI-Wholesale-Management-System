@@ -5,10 +5,10 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
-from database import gst_db
+from database import finance_db as gst_db
 from utils.dashboard_charts import header, kpi_cards, short_money
-from utils.gst import CATEGORIES, RATES, check_digit_ok, price_parts, split_gst
-from utils.validators import tax_id_problems
+from utils.helpers import CATEGORIES, RATES, check_digit_ok, price_parts, split_gst
+from utils.helpers import tax_id_problems
 
 STATUSES = ["Registered", "Composition", "Unregistered"]
 ALL_RATES = RATES

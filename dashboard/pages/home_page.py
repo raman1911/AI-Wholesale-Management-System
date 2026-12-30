@@ -11,32 +11,32 @@ import streamlit as st
 
 from database import get_products
 from database.billing_db import opening_balances
-from database.auth_db import get_company_details, get_employees
-from database.expense_db import add_due_recurring, add_due_salaries, get_expenses
-from database.dashboard_db import money_totals, recent_payments
-from database.purchase_orders_db import get_orders
+from database.users_db import get_company_details, get_employees
+from database.finance_db import add_due_recurring, add_due_salaries, get_expenses
+from database.reports_db import money_totals, recent_payments
+from database.purchases_db import get_orders
 from database.purchases_db import get_bills
-from database.report_db import get_sale_lines
-from database.returns_db import get_returns
-from database.sale_bills_db import get_sale_bills
-from database.suppliers_db import get_suppliers
-from database.utils_db import DatabaseError
-from utils.access import can
+from database.reports_db import get_sale_lines
+from database.billing_db import get_returns
+from database.sales_db import get_sale_bills
+from database.purchases_db import get_suppliers
+from database.core_db import DatabaseError
+from utils.ui import can
 from utils.dashboard_charts import RED, VIOLET, bar_chart, short, trend_chart
-from utils.numbers import show_quantity
-from utils.profit import figures
-from utils.suppliers import active, label
+from utils.helpers import show_quantity
+from utils.helpers import figures
+from utils.rules import active, label
 from utils.dashboard_charts import header
 from utils.dashboard_charts import kpi_cards
 from utils.dashboard_charts import short_money
 from database.billing_db import query_value
 from database.billing_db import period_total
 from database.billing_db import dues
-from database.inventory_db import stock_counts
+from database.products_db import stock_counts
 import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
-from database.utils_db import _fetch_all
+from database.core_db import _fetch_all
 
 log = logging.getLogger("dashboard")
 

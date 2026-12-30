@@ -3,13 +3,13 @@ from datetime import date
 
 import pandas as pd
 import streamlit as st
-from utils.lists import list_controls
+from utils.ui import list_controls
 
-from database.auth_db import get_company_details
-from database.capital_db import REVERSAL, add_capital, get_capital, reverse_capital
-from utils.access import can
+from database.users_db import get_company_details
+from database.finance_db import REVERSAL, add_capital, get_capital, reverse_capital
+from utils.ui import can
 from utils.dashboard_charts import header, kpi_cards, short_money, statement_pdf
-from utils.payments import modes
+from utils.ui import modes
 
 PAGE = "Capital & Expenses"     # the permission name, kept so saved access still works
 INITIAL, MORE, PARTNER, DRAW, ADJUST = ("Initial capital", "Additional capital", "Partner contribution",

@@ -1,9 +1,10 @@
 """Cancelling sales bills and recording refunds."""
 import json
 
-from database import billing_db, stock_db
-from database.utils_db import DatabaseError, _fetch_all, actor, transaction
-from utils.numbers import money
+from database import billing_db
+from database import products_db as stock_db
+from database.core_db import DatabaseError, _fetch_all, actor, transaction
+from utils.helpers import money
 
 
 def remove_lines(cursor, company_id, bill_number):

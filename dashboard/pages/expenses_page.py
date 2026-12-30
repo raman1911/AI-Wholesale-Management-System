@@ -5,22 +5,33 @@ from io import BytesIO
 
 import pandas as pd
 import streamlit as st
-from utils.lists import list_controls
+from utils.ui import list_controls
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 from reportlab.lib.styles import getSampleStyleSheet
 
-from database.auth_db import get_company_details, get_employees
-from database.expense_db import (add_expense, update_expense, get_expenses, get_expense_payments,
-                                 pay_expense, add_due_recurring, add_due_salaries,
-                                 set_repeat, period_key, NO_REPEAT, MONTHLY, WEEKLY, YEARLY)
-from database.utils_db import _fetch_all
-from utils.access import can
+from database.users_db import get_company_details, get_employees
+from database.finance_db import (
+    add_expense,
+    update_expense,
+    get_expenses,
+    get_expense_payments,
+    pay_expense,
+    add_due_recurring,
+    add_due_salaries,
+    set_repeat,
+    period_key,
+    NO_REPEAT,
+    MONTHLY,
+    WEEKLY,
+    YEARLY)
+from database.core_db import _fetch_all
+from utils.ui import can
 from utils.dashboard_charts import FILES, attachments, bar_chart, header, kpi_cards
-from utils.invoice import header as company_header
-from utils.payments import modes
-from utils.records import find_changes, save_history, show_history
+from utils.documents import header as company_header
+from utils.ui import modes
+from utils.ui import find_changes, save_history, show_history
 from dashboard.pages.employees_page import history_rows
 
 PAGE = "Capital & Expenses"

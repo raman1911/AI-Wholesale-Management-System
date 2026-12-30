@@ -1,10 +1,10 @@
 import streamlit as st
 
 from authentication.session import start_session
-from database.auth_db import CompanyInactive, login_user
-from database.security_db import add_history, set_company_active
-from database.utils_db import DatabaseError
-from utils.mailer import email_ready
+from database.users_db import CompanyInactive, login_user
+from database.users_db import add_history, set_company_active
+from database.core_db import DatabaseError
+from utils.helpers import email_ready
 
 
 def wait_text(seconds):

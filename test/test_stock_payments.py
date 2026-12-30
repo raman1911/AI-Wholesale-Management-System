@@ -16,10 +16,10 @@ if "test" not in name.lower() or name == os.getenv("DB_NAME"):
     sys.exit("Stopped: set TEST_DB_NAME in .env to a separate database with 'test' in its name.")
 os.environ["DB_NAME"] = name      # set before the app connects, so live data is never touched
 
-from database.auth_db import register_company
-from database.inventory_db import add_product
+from database.users_db import register_company
+from database.products_db import add_product
 from database.migrations import migrate
-from database.utils_db import _fetch_one
+from database.core_db import _fetch_one
 from services.bill_service import cancel_bill, refund
 from services.sales_service import add_payments, complete_sale
 

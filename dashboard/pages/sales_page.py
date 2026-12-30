@@ -1,24 +1,24 @@
-from utils.access import can
+from utils.ui import can
 from datetime import date
 
 import streamlit as st
-from utils.lists import list_controls
+from utils.ui import list_controls
 
 from database import get_products
-from database import customers_db
-from database.inventory_db import get_customer_prices
-from utils.pricing import price_for
+from database import sales_db as customers_db
+from database.products_db import get_customer_prices
+from utils.helpers import price_for
 from services.bill_service import cancel_bill, cancelled
-from utils.refunds import refund_box
-from database.auth_db import get_company_details
+from utils.ui import refund_box
+from database.users_db import get_company_details
 from services.sales_service import complete_sale, add_payments
-from utils.numbers import show_quantity
-from database.sale_bills_db import get_sale_bills, get_sale_items, get_sale_payments
-from utils.sales_invoice import sales_invoice_pdf
-from utils.payments import split_payment
-from utils.invoice import screen_rows
-from utils.suppliers import label as pack_label, active
-from utils.returns import return_entry, return_history
+from utils.helpers import show_quantity
+from database.sales_db import get_sale_bills, get_sale_items, get_sale_payments
+from utils.documents import sales_invoice_pdf
+from utils.ui import split_payment
+from utils.documents import screen_rows
+from utils.rules import label as pack_label, active
+from utils.ui import return_entry, return_history
 from database.purchases_db import get_return_lines
 from utils.dashboard_charts import header
 from utils.dashboard_charts import kpi_cards
@@ -29,12 +29,12 @@ from database.billing_db import query_value
 from database.billing_db import period_total
 from database.billing_db import dues
 import pandas as pd
-from database.utils_db import _fetch_all
-from database.stock_db import active_warehouses, open_batches, stock_serials
-from utils.gst import RATES, line_taxes
-from utils.inventory_ui import warehouse_box
-from utils.payments import manage_methods
-from utils.failure_box import failure_box
+from database.core_db import _fetch_all
+from database.products_db import active_warehouses, open_batches, stock_serials
+from utils.helpers import RATES, line_taxes
+from utils.ui import warehouse_box
+from utils.ui import manage_methods
+from utils.ui import failure_box
 
 CUSTOMER_TYPES = ["Wholesaler", "Shopkeeper", "Direct customer"]
 

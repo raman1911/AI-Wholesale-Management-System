@@ -9,10 +9,10 @@ from datetime import date, timedelta
 
 from dashboard.advisor import smart_advisor
 from database import get_products
-from database.auth_db import get_company_details
-from database.demand_prediction_db import get_demand_predictions, save_demand_prediction
-from database.sales_prediction_db import get_sales_predictions, save_sales_prediction
-from database.utils_db import _fetch_all
+from database.users_db import get_company_details
+from database.sales_db import get_demand_predictions, save_demand_prediction
+from database.sales_db import get_sales_predictions, save_sales_prediction
+from database.core_db import _fetch_all
 
 from ml_models.forecasting import daily_table, forecast, repurchase
 from ml_models.recommendation import business_insights

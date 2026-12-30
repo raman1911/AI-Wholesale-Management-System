@@ -7,10 +7,10 @@ import seaborn as sns
 import streamlit as st
 
 from database import hr_db as hr
-from database.auth_db import get_company_details
+from database.users_db import get_company_details
 from utils.dashboard_charts import header, statement_pdf
-from utils.exports import download_row
-from utils.payments import modes
+from utils.documents import download_row
+from utils.ui import modes
 
 IST = timezone(timedelta(hours=5, minutes=30))
 

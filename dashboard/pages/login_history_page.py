@@ -3,11 +3,11 @@ from datetime import date, timedelta
 
 import pandas as pd
 import streamlit as st
-from utils.lists import list_controls
+from utils.ui import list_controls
 
-from database.security_db import full_history
+from database.users_db import full_history
 from utils.dashboard_charts import header, kpi_cards
-from utils.login_report import sessions, suspicious
+from utils.rules import sessions, suspicious
 
 
 def show(rows, name):

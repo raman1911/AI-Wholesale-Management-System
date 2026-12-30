@@ -6,7 +6,7 @@ from authentication.recovery import forgot_password_page, verify_email_page
 from authentication.session import check_session
 from dashboard.dashboard import dashboard_page
 from database.migrations import pending
-from database.utils_db import DatabaseError, set_actor_provider
+from database.core_db import DatabaseError, set_actor_provider
 
 st.set_page_config(
     page_title="Smart Wholesale Manager",

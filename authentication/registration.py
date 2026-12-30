@@ -2,8 +2,8 @@ import re
 
 import streamlit as st
 
-from database.auth_db import register_company
-from utils.validators import EMAIL, MOBILE, password_problem, tax_id_problems
+from database.users_db import register_company
+from utils.helpers import EMAIL, MOBILE, password_problem, tax_id_problems
 
 
 def pick(column, label, choices, custom=False):

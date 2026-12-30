@@ -5,15 +5,15 @@ from xml.sax.saxutils import escape
 
 import pandas as pd
 import streamlit as st
-from utils.lists import list_controls
+from utils.ui import list_controls
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
 
-from database import inventory_db as inv
-from utils.access import can
-from utils.inventory_ui import AMBER, BLUE, RED, bar, top
+from database import products_db as inv
+from utils.ui import can
+from utils.ui import AMBER, BLUE, RED, bar, top
 from utils.dashboard_charts import header, kpi_cards, short_money
 
 

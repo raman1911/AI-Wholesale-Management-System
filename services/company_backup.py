@@ -11,7 +11,7 @@ from io import BytesIO
 from pathlib import Path
 
 from database.backup import _connect, decode, encode
-from database.utils_db import _execute_commit, _fetch_one
+from database.core_db import _execute_commit, _fetch_one
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKUPS, FILES = ROOT / "backups", ROOT / "attachments"

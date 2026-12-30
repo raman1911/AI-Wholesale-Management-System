@@ -6,17 +6,17 @@ import seaborn as sns
 import streamlit as st
 from matplotlib.figure import Figure
 
-from database.auth_db import get_company_details
-from database.report_db import save_report, list_reports, get_report_pdf
-from utils.report import build_report, report_pdf, summary_rows
+from database.users_db import get_company_details
+from database.reports_db import save_report, list_reports, get_report_pdf
+from utils.reports import build_report, report_pdf, summary_rows
 from utils.dashboard_charts import header
 from utils.dashboard_charts import kpi_cards
 from utils.dashboard_charts import short_money
 from utils.dashboard_charts import GREY, VIOLET, bar_chart, short
 from database.billing_db import query_value
-from database.inventory_db import stock_counts
-from utils.exports import download_row, print_button, to_excel
-from utils.more_reports import employee_table, profit_and_loss, returns_table
+from database.products_db import stock_counts
+from utils.documents import download_row, print_button, to_excel
+from utils.reports import employee_table, profit_and_loss, returns_table
 import pandas as pd
 
 

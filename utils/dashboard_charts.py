@@ -11,9 +11,9 @@ import pandas as pd
 import streamlit as st
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
-from database.utils_db import _fetch_all
-from database.suppliers_db import search_suppliers
-from utils.access import can
+from database.core_db import _fetch_all
+from database.purchases_db import search_suppliers
+from utils.ui import can
 
 VIOLET, RED, GREY = "#6C4CF1", "#E5484D", "#6B7280"
 

@@ -4,11 +4,11 @@ import json
 import streamlit as st
 
 from authentication.session import end_session
-from database.access_db import add_log, check_password
-from database.auth_db import set_employee_status
-from database.security_db import add_history, get_history, set_company_active
-from database.utils_db import DatabaseError
-from utils.access import can
+from database.users_db import add_log, check_password
+from database.users_db import set_employee_status
+from database.users_db import add_history, get_history, set_company_active
+from database.core_db import DatabaseError
+from utils.ui import can
 
 
 @st.dialog("Login History", width="large")

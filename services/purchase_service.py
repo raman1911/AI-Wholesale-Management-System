@@ -1,8 +1,9 @@
 """Saving purchase bills, opening bills and supplier payments."""
-from database import billing_db, stock_db
-from database.inventory_db import record_prices
-from database.utils_db import DatabaseError, actor, transaction
-from utils.numbers import money, quantity
+from database import billing_db
+from database import products_db as stock_db
+from database.products_db import record_prices
+from database.core_db import DatabaseError, actor, transaction
+from utils.helpers import money, quantity
 
 from .sales_service import Refused, refuse
 

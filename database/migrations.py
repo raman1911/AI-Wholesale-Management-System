@@ -2,7 +2,7 @@
 
 No step deletes a table, a column or a row. Never edit a released step: add a new one.
 """
-from .connection_db import connect_db
+from .core_db import connect_db
 from .setup_db import TABLES, UNIQUE_KEYS, INDEXES, FOREIGN_KEYS, create_sql
 
 RENAMED_TABLES = {"company": "companies", "record_log": "record_logs", "employee_log": "employee_logs"}
@@ -149,7 +149,7 @@ def add_receiving_tables(cursor):
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
 
 
-from .cash_bank_db import create_tables
+from .finance_db import create_tables
 
 MIGRATIONS = [(1, "rename old tables and columns", rename_old_names),
               (2, "create missing tables and columns", create_missing),

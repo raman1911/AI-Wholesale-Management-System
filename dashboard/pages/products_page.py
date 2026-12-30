@@ -1,29 +1,28 @@
 from datetime import date, timedelta
 
 import pandas as pd
-from utils.gst import RATES
-from utils.access import can
+from utils.helpers import RATES
+from utils.ui import can
 import streamlit as st
-from utils.lists import list_controls
-from database.inventory_db import get_products, product_is_used
-from database.inventory_db import save_product
-from database.inventory_db import record_prices, get_price_history
-from database.suppliers_db import get_suppliers
+from utils.ui import list_controls
+from database.products_db import get_products, product_is_used
+from database.products_db import save_product
+from database.products_db import record_prices, get_price_history
+from database.purchases_db import get_suppliers
 import json
-from utils.suppliers import (sellers, size, label, size_problem, find_duplicate, identity,
-                             active as only_active)
-from utils.records import find_changes, save_history, show_history, status_form
+from utils.rules import sellers, size, label, size_problem, find_duplicate, identity, active as only_active
+from utils.ui import find_changes, save_history, show_history, status_form
 from datetime import date
-from database.inventory_db import company_prices
+from database.products_db import company_prices
 from utils.dashboard_charts import header
 from utils.dashboard_charts import kpi_cards
-from database.inventory_db import stock_counts
-from database.utils_db import DatabaseError
-from utils.numbers import quantity
+from database.products_db import stock_counts
+from database.core_db import DatabaseError
+from utils.helpers import quantity
 from utils.dashboard_charts import FILES, attachments
-from database import inventory_db as inv
-from utils.setup_check import setup_alert
-from utils.inventory_ui import AMBER, GREEN, RED, bar, card, top
+from database import products_db as inv
+from utils.ui import setup_alert
+from utils.ui import AMBER, GREEN, RED, bar, card, top
 from reportlab.graphics.barcode import createBarcodeDrawing
 from reportlab.graphics import renderPDF
 from reportlab.pdfgen import canvas

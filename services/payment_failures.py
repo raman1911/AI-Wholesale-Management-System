@@ -1,5 +1,5 @@
 """A bounced cheque or failed UPI or card payment. The money is reversed and a record is kept."""
-from database.utils_db import DatabaseError, _fetch_all, actor, transaction
+from database.core_db import DatabaseError, _fetch_all, actor, transaction
 
 TABLES = {"sale": ("sale_payments", "0"), "purchase": ("purchase_payments", "supplier_id")}
 

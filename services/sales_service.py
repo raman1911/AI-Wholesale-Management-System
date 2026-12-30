@@ -1,12 +1,13 @@
 """Saving sales and customer payments."""
 import json
 
-from database import billing_db, stock_db
-from database.inventory_db import record_prices
-from database.utils_db import DatabaseError, actor, transaction
+from database import billing_db
+from database import products_db as stock_db
+from database.products_db import record_prices
+from database.core_db import DatabaseError, actor, transaction
 from services.bill_service import remove_lines
-from utils.gst import line_taxes
-from utils.numbers import money, quantity, show_quantity
+from utils.helpers import line_taxes
+from utils.helpers import money, quantity, show_quantity
 
 
 class Refused(Exception):

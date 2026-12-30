@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from utils.login_report import sessions, suspicious
+from utils.rules import sessions, suspicious
 
 START = datetime(2026, 1, 1, 9)
 

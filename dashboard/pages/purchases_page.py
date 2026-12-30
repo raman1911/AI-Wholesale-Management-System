@@ -1,27 +1,31 @@
-from utils.access import can
+from utils.ui import can
 from datetime import date
 from urllib.parse import quote
 
 import streamlit as st
-from utils.lists import list_controls
+from utils.ui import list_controls
 from database import get_products
-from database.auth_db import get_company_details
-from database.suppliers_db import get_suppliers
-from database.purchase_orders_db import (create_order, get_orders,
-                                         get_order_items, cancel_order,
-                                         is_approved, approve_order)
+from database.users_db import get_company_details
+from database.purchases_db import get_suppliers
+from database.purchases_db import (
+    create_order,
+    get_orders,
+    get_order_items,
+    cancel_order,
+    is_approved,
+    approve_order)
 from database.purchases_db import get_bills, get_bill_items, get_payments, get_return_lines
 from services.purchase_service import save_bill, add_payments
-from utils.numbers import show_quantity
-from utils.suppliers import sellers, label as pack_label, active
-from utils.payments import split_payment
-from utils.rough_bill import rough_bill_pdf, rough_bill_text, rough_no
-from utils.supplier_bill import supplier_bill_pdf
-from utils.invoice import screen_rows
-from utils.returns import return_entry, return_history
-from utils.refunds import refund_box
-from database.purchase_orders_db import close_order
-from database.returns_db import opening_suppliers
+from utils.helpers import show_quantity
+from utils.rules import sellers, label as pack_label, active
+from utils.ui import split_payment
+from utils.documents import rough_bill_pdf, rough_bill_text, rough_no
+from utils.documents import supplier_bill_pdf
+from utils.documents import screen_rows
+from utils.ui import return_entry, return_history
+from utils.ui import refund_box
+from database.purchases_db import close_order
+from database.billing_db import opening_suppliers
 from utils.dashboard_charts import header
 from utils.dashboard_charts import kpi_cards
 from utils.dashboard_charts import short_money
@@ -29,11 +33,11 @@ from utils.dashboard_charts import attachments
 from database.billing_db import query_value
 from database.billing_db import dues
 import pandas as pd
-from database.utils_db import _fetch_all
-from utils.gst import RATES
-from utils.inventory_ui import warehouse_box
-from utils.rough_bill import order_totals
-from utils.failure_box import failure_box
+from database.core_db import _fetch_all
+from utils.helpers import RATES
+from utils.ui import warehouse_box
+from utils.documents import order_totals
+from utils.ui import failure_box
 
 
 def purchase_page_content(company_id):

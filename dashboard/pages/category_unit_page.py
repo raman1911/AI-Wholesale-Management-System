@@ -1,9 +1,9 @@
 """Categories, subcategories, brands, units, conversions and category-wise products."""
 import streamlit as st
 
-from database import inventory_db as inv
-from utils.access import can
-from utils.inventory_ui import bar, card, top
+from database import products_db as inv
+from utils.ui import can
+from utils.ui import bar, card, top
 from utils.dashboard_charts import header, kpi_cards
 
 EXAMPLES = [("pieces", "", 1), ("boxes", "", 1), ("kg", "", 1), ("grams", "kg", 0.001), ("litres", "", 1),

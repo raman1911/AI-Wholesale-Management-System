@@ -1,11 +1,11 @@
 import streamlit as st
 from dashboard.settings import company_popup, login_popup, password_popup
-from database.access_db import get_user
-from database.auth_db import get_company_details
-from database.security_db import add_history
-from database.utils_db import DatabaseError
-from utils.access import can
-from utils.notifications import show_timed_success
+from database.users_db import get_user
+from database.users_db import get_company_details
+from database.users_db import add_history
+from database.core_db import DatabaseError
+from utils.ui import can
+from utils.ui import show_timed_success
 from dashboard.pages.home_page import home_page
 from dashboard.pages.products_page import products_page
 from dashboard.pages.suppliers_page import suppliers_page

@@ -1,16 +1,16 @@
-from utils.access import can
+from utils.ui import can
 from database.purchases_db import get_bills
 from dashboard.pages.purchases_page import bill_popup
-from database.inventory_db import get_products
+from database.products_db import get_products
 import re
 
-from database import suppliers_db as db
-from database.suppliers_db import get_suppliers, save_supplier
-from utils.inventory_ui import bar, card, top
+from database import purchases_db as db
+from database.purchases_db import get_suppliers, save_supplier
+from utils.ui import bar, card, top
 import streamlit as st
-from utils.lists import list_controls
-from utils.records import find_changes, save_history, show_history, status_form
-from utils.notifications import set_timed_success, show_timed_success
+from utils.ui import list_controls
+from utils.ui import find_changes, save_history, show_history, status_form
+from utils.ui import set_timed_success, show_timed_success
 from utils.dashboard_charts import header
 from utils.dashboard_charts import kpi_cards
 from utils.dashboard_charts import short_money
@@ -18,9 +18,9 @@ from utils.dashboard_charts import ledger
 from utils.dashboard_charts import attachments, statement_pdf
 from database.billing_db import entries, opening_balances
 from services.purchase_service import add_payments
-from utils.payments import split_payment
+from utils.ui import split_payment
 import pandas as pd
-from utils.setup_check import setup_alert
+from utils.ui import setup_alert
 from datetime import date
 
 

@@ -4,15 +4,15 @@ from urllib.parse import quote
 import streamlit as st
 
 from database import get_products
-from database.auth_db import get_company_details
-from database.inventory_db import company_prices
-from database.purchase_orders_db import create_order, get_orders, get_order_items
-from database.report_db import get_sale_lines
-from database.sale_bills_db import get_sale_bills
-from database.suppliers_db import get_suppliers
-from utils.access import can
-from utils.advisor_rules import sold_recently, restock_plan, credit_risk, health_score
-from utils.suppliers import sellers, label, active
+from database.users_db import get_company_details
+from database.products_db import company_prices
+from database.purchases_db import create_order, get_orders, get_order_items
+from database.reports_db import get_sale_lines
+from database.sales_db import get_sale_bills
+from database.purchases_db import get_suppliers
+from utils.ui import can
+from utils.rules import sold_recently, restock_plan, credit_risk, health_score
+from utils.rules import sellers, label, active
 
 
 def best_supplier(company_id, product, suppliers):
