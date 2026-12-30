@@ -5,17 +5,20 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 import streamlit as st
+from utils.lists import list_controls
 
 from database import cash_bank_db as db
 from database.payment_methods_db import get_methods
+from utils.bank_match import match, read_statement
 from utils.dashboard_charts import header, kpi_cards, short_money
+from utils.exports import download_row
 
 CATEGORIES = ["Sales", "Purchases", "Expenses", "Salary", "Loan", "Bank charges", "Interest", "Other"]
 
 
 def _ledger(company_id, accounts):
     """One row per account movement, with running balance."""
-    rows = [{"day": a["opening_date"], "account_id": a["account_id"], "category": "Opening balance",
+    rows = [{"entry_key": "opening", "day": a["opening_date"], "account_id": a["account_id"], "category": "Opening balance",
              "reference": "", "amount": a["opening_balance"], "order": 0} for a in accounts]
     default = {}
     for a in accounts:
@@ -26,7 +29,8 @@ def _ledger(company_id, accounts):
         if account and p["day"] >= account["opening_date"]:
             rows.append({**p, "account_id": account["account_id"], "order": 1})
     for t in db.manual_entries(company_id):
-        base = {"day": t["txn_date"], "category": t["category"], "reference": t["reference"], "order": 1}
+        base = {"entry_key": f"txn:{t['txn_id']}", "day": t["txn_date"], "category": t["category"],
+                "reference": t["reference"], "order": 1}
         sign = 1 if t["kind"] == "Received" else -1
         rows.append({**base, "account_id": t["account_id"], "amount": sign * t["amount"]})
         if t["to_account_id"]:
@@ -35,7 +39,7 @@ def _ledger(company_id, accounts):
     frame["amount"] = frame.amount.astype(float)
     frame["balance"] = frame.groupby("account_id").amount.cumsum()
     frame["account"] = frame.account_id.map({a["account_id"]: a["name"] for a in accounts})
-    return frame[["day", "account_id", "account", "category", "reference", "amount", "balance"]]
+    return frame[["entry_key", "day", "account_id", "account", "category", "reference", "amount", "balance"]]
 
 
 def _add_account(company_id):
@@ -87,7 +91,8 @@ def cash_bank_page(company_id):
     total = {k: sum(balance.get(a["account_id"], 0) for a in accounts if a["kind"] == k) for k in ("Cash", "Bank")}
     kpi_cards([("Cash balance", short_money(total["Cash"])), ("Bank balance", short_money(total["Bank"]))])
 
-    books, entry, manage, recon = st.tabs(["Books", "New entry", "Accounts", "Reconciliation"])
+    books, entry, manage, recon, reports = st.tabs(["Books", "New entry", "Accounts", "Reconciliation",
+                                                    "Account reports"])
     with books:
         book = st.selectbox("Book", ["All", "Cashbook", "Bankbook"])
         ids = [a["account_id"] for a in accounts if book == "All" or book.startswith(a["kind"])]
@@ -102,9 +107,10 @@ def cash_bank_page(company_id):
         if search:
             text = shown.category.fillna("") + " " + shown.reference.fillna("").astype(str)
             shown = shown[text.str.contains(search, case=False, regex=False)]
-        table = shown.drop(columns="account_id")
-        st.dataframe(table, hide_index=True)
-        st.download_button("Download CSV", table.to_csv(index=False), "cash_bank.csv", "text/csv")
+        table = shown.drop(columns=["account_id", "entry_key"])
+        order, _, _ = list_controls(table, "books", "cash_bank", "Cash and bank book")
+        if order:
+            st.dataframe(table.iloc[order], hide_index=True)
         flows = shown[shown.category != "Opening balance"]
         if not flows.empty:
             figure, axis = plt.subplots(figsize=(8, 3))
@@ -119,15 +125,122 @@ def cash_bank_page(company_id):
                                     "Balance": balance.get(a["account_id"], 0)} for a in accounts]), hide_index=True)
         _add_account(company_id)
     with recon:
-        banks = {a["account_id"]: a["name"] for a in accounts if a["kind"] == "Bank"}
-        if not banks:
-            st.info("Add a bank account first.")
-            return
-        bank = st.selectbox("Bank account", list(banks), format_func=banks.get)
-        day = st.date_input("Statement date")
-        statement = st.number_input("Balance on bank statement", value=0.0, step=100.0)
-        book_balance = float(ledger[(ledger.account_id == bank) & (ledger.day <= day)].amount.sum())
-        st.metric("Difference (statement - books)", f"{statement - book_balance:,.2f}")
-        if st.button("Save reconciliation"):
-            db.add_reconciliation(company_id, bank, day, statement, round(book_balance, 2))
-        st.dataframe(pd.DataFrame(db.reconciliations(company_id, bank)), hide_index=True)
+        _reconcile(company_id, accounts, ledger)
+    with reports:
+        _account_reports(accounts, ledger)
+
+
+def _reconcile(company_id, accounts, ledger):
+    banks = {a["account_id"]: a["name"] for a in accounts if a["kind"] == "Bank"}
+    if not banks:
+        st.info("Add a bank account first.")
+        return
+    left, middle, right = st.columns(3)
+    bank = left.selectbox("Bank account", list(banks), format_func=banks.get)
+    day = middle.date_input("Statement date")
+    statement = right.number_input("Balance on bank statement", value=0.0, step=100.0)
+
+    rows = ledger[(ledger.account_id == bank) & (ledger.day <= day)]
+    cleared = db.cleared_keys(company_id, bank) | {"opening"}
+    open_rows = rows[~rows.entry_key.isin(cleared)]
+
+    st.markdown("##### 1. Match your bank statement (optional)")
+    upload = st.file_uploader("Statement CSV with Date and Amount columns, or Date, Debit and Credit",
+                              ["csv"], key="statement_file")
+    if upload:
+        try:
+            lines = read_statement(upload)
+        except ValueError as error:
+            st.error(str(error))
+        else:
+            found, missing = match(lines, open_rows)
+            st.write(f"**{len(found)}** matched, **{len(missing)}** on the statement but not in your books "
+                     "(or already cleared).")
+            if found:
+                st.dataframe(pd.DataFrame(found).drop(columns="entry_key"), hide_index=True)
+                if st.button("Mark matched entries as cleared", type="primary"):
+                    for item in found:
+                        db.set_cleared(company_id, bank, item["entry_key"], item["Statement date"])
+                    st.rerun()
+            if len(missing):
+                st.caption("Add these under New entry if they are real (for example bank charges or interest).")
+                st.dataframe(missing, hide_index=True)
+
+    st.markdown("##### 2. Tick the entries that appear on the statement")
+    entries = rows[rows.entry_key != "opening"].copy()
+    if entries.empty:
+        st.caption("No entries up to this date.")
+    else:
+        entries.insert(0, "Cleared", entries.entry_key.isin(cleared))
+        view = entries[["Cleared", "day", "category", "reference", "amount"]]
+        edited = st.data_editor(view, hide_index=True, key=f"tick_{bank}_{day}_{len(cleared)}",
+                                disabled=["day", "category", "reference", "amount"])
+        changed = [(key, new) for key, old, new in zip(entries.entry_key, view.Cleared, edited.Cleared) if old != new]
+        if st.button("Save ticks", disabled=not changed):
+            for key, tick in changed:
+                db.set_cleared(company_id, bank, key, day, bool(tick))
+            st.rerun()
+
+    st.markdown("##### 3. Result")
+    cleared_balance = round(float(rows[rows.entry_key.isin(cleared)].amount.sum()), 2)
+    pending = round(float(open_rows.amount.sum()), 2)
+    difference = round(statement - cleared_balance, 2)
+    a, b, c = st.columns(3)
+    a.metric("Cleared balance in books", f"₹{cleared_balance:,.2f}")
+    b.metric("Not yet on statement", f"₹{pending:,.2f}")
+    c.metric("Difference (statement - cleared)", f"₹{difference:,.2f}")
+    if difference == 0:
+        st.success("The account is reconciled.")
+    if st.button("Save reconciliation"):
+        if db.add_reconciliation(company_id, bank, day, statement, cleared_balance) is None:
+            st.error("Could not save the reconciliation.")
+        else:
+            st.success("Reconciliation saved.")
+    saved = pd.DataFrame(db.reconciliations(company_id, bank))
+    if not saved.empty:
+        st.dataframe(saved, hide_index=True)
+        download_row(saved, "reconciliations", f"Reconciliations: {banks[bank]}", "recon")
+
+
+def _account_reports(accounts, ledger):
+    """Opening, money in, money out and closing balance for every account."""
+    period = st.date_input("Report period", (date.today().replace(day=1), date.today()), key="acc_period")
+    if len(period) != 2:
+        return
+    start, end = period
+    moves = ledger[ledger.category != "Opening balance"]
+    rows = []
+    for a in accounts:
+        mine = ledger[ledger.account_id == a["account_id"]]
+        inside = moves[(moves.account_id == a["account_id"]) & (moves.day >= start) & (moves.day <= end)]
+        before = mine[(mine.day < start) | ((mine.category == "Opening balance") & (mine.day <= end))]
+        money_in = inside[inside.amount > 0].amount.sum()
+        money_out = -inside[inside.amount < 0].amount.sum()
+        opening = before.amount.sum()
+        rows.append({"Account": a["name"], "Type": a["kind"], "Opening": round(opening, 2),
+                     "Money in": round(money_in, 2), "Money out": round(money_out, 2),
+                     "Closing": round(opening + money_in - money_out, 2)})
+    table = pd.DataFrame(rows)
+    st.dataframe(table, hide_index=True)
+    download_row(table, "account_report", f"Account report {start} to {end}", "accounts")
+
+    flows = table.melt("Account", ["Money in", "Money out"], "Flow", "Amount")
+    if flows.Amount.any():
+        figure, axis = plt.subplots(figsize=(8, 3))
+        sns.barplot(data=flows, x="Account", y="Amount", hue="Flow", ax=axis)
+        axis.set(xlabel="", ylabel="₹")
+        st.pyplot(figure)
+        plt.close(figure)
+
+    name = st.selectbox("Category breakdown for", [a["name"] for a in accounts], key="acc_one")
+    one = moves[(moves.account == name) & (moves.day >= start) & (moves.day <= end)]
+    if one.empty:
+        st.caption("No movement in this period.")
+        return
+    by_category = one.groupby("category", as_index=False).amount.sum()
+    st.dataframe(by_category, hide_index=True)
+    figure, axis = plt.subplots(figsize=(8, 3))
+    sns.barplot(data=by_category, x="amount", y="category", ax=axis)
+    axis.set(xlabel="Net amount (₹)", ylabel="")
+    st.pyplot(figure)
+    plt.close(figure)

@@ -8,6 +8,7 @@ from database import suppliers_db as db
 from database.suppliers_db import get_suppliers, save_supplier
 from utils.inventory_ui import bar, card, top
 import streamlit as st
+from utils.lists import list_controls
 from utils.records import find_changes, save_history, show_history, status_form
 from utils.notifications import set_timed_success, show_timed_success
 from utils.dashboard_charts import header
@@ -90,12 +91,18 @@ def suppliers_page(company_id):
 
     listing, panel = st.columns([3, 1])
     with listing:
+        order, _, token = list_controls(pd.DataFrame([{"Company": d["company_name"], "Contact": d["supplier_name"] or "-",
+                               "Phone": d["phone"] or "-", "City": d["city"] or "-", "Products": d["product_names"] or "-",
+                               "Outstanding": totals[d["supplier_id"]]["due"],
+                               "Status": "Inactive" if d.get("is_active") == 0 else "Active"} for d in shown]),
+                                        "suppliers", "suppliers", "Suppliers")
+        shown = [shown[i] for i in order]
         event = st.dataframe([{"Company": d["company_name"], "Contact": d["supplier_name"] or "-",
                                "Phone": d["phone"] or "-", "Products": d["product_names"] or "-",
                                "Outstanding": totals[d["supplier_id"]]["due"],
                                "Status": "Inactive" if d.get("is_active") == 0 else "Active"} for d in shown],
                              hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
-                             key="supplier_table")
+                             key=f"supplier_table_{token}")
     picked = [i for i in event.selection.rows if i < len(shown)]
     chosen = shown[picked[0]] if picked else None
     with panel, card("Supplier profile"):

@@ -165,7 +165,9 @@ MIGRATIONS = [(1, "rename old tables and columns", rename_old_names),
               (12, "GST on lines, order rates, batch and serial links, payment methods", add_login_security),
               (13, "cash and bank accounts", create_tables),
               (14, "HSN and SAC codes", create_missing),
-              (15, "login session, device and IP", create_missing)]
+              (15, "login session, device and IP", create_missing),
+              (16, "attendance, leave, payroll, notifications, reconciliation and backup settings",
+               add_login_security)]
 
 
 def _applied(cursor):

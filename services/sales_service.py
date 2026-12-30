@@ -1,7 +1,10 @@
 """Saving sales and customer payments."""
+import json
+
 from database import billing_db, stock_db
 from database.inventory_db import record_prices
 from database.utils_db import DatabaseError, actor, transaction
+from services.bill_service import remove_lines
 from utils.gst import line_taxes
 from utils.numbers import money, quantity, show_quantity
 
@@ -34,11 +37,14 @@ def combine_items(items):
 
 
 def complete_sale(company_id, customer_name, customer_phone, sale_date, items, details,
-                  charges=(0, 0, 0), payments=None, old_bills=(), warehouse_id=None):
+                  charges=(0, 0, 0), payments=None, old_bills=(), warehouse_id=None, edit_bill=None, reason=""):
     """Stock, sale lines, customer details, charges and payments are saved together.
     Payments {mode: amount} clear old_bills (oldest first) before the new bill.
     Items with a gst_rate are taxed line by line, and that replaces the GST in charges.
-    warehouse_id None sells from each product's own warehouse."""
+    warehouse_id None sells from each product's own warehouse.
+    edit_bill changes that saved bill: it keeps its number, date and payments, and the old version
+    is kept in cancelled_bills."""
+    paid_day = sale_date     # an edited bill keeps its date, but new money is received today
     items = combine_items(items or [])
     if not items:
         return {"status": "ERROR", "message": "Add items with a quantity above zero."}
@@ -46,6 +52,12 @@ def complete_sale(company_id, customer_name, customer_phone, sale_date, items, d
         with transaction() as cursor:
             cursor.execute("SELECT COUNT(*) FROM warehouses WHERE company_id=%s", (company_id,))
             has_warehouses = cursor.fetchone()[0] > 0
+            if edit_bill:     # puts the old stock back first, inside the same transaction
+                old_name, old_total, sale_date, copy = remove_lines(cursor, company_id, edit_bill)
+                cursor.execute("""INSERT INTO cancelled_bills(company_id, bill_number, customer_name, total,
+                                  reason, details, created_by) VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+                               (company_id, edit_bill, old_name, old_total, f"Edited: {reason}"[:300],
+                                json.dumps(copy, default=str), actor()))
             stock_before = {}
             # products are locked in the same order by every sale, which avoids deadlocks
             for item in sorted(items, key=lambda i: i["product_id"]):
@@ -115,7 +127,7 @@ def complete_sale(company_id, customer_name, customer_phone, sale_date, items, d
                                (item["quantity"], actor(), item["product_id"], company_id))
                 stock_db.shift(cursor, company_id, item["product_id"], place, -item["quantity"])
 
-            bill_number = f"BILL.S{sale_ids[0]:04d}"
+            bill_number = edit_bill or f"BILL.S{sale_ids[0]:04d}"
             places = ",".join(["%s"] * len(sale_ids))
             cursor.execute(f"UPDATE sales SET bill_number=%s WHERE company_id=%s AND sale_id IN ({places})",
                            (bill_number, company_id, *sale_ids))
@@ -125,10 +137,16 @@ def complete_sale(company_id, customer_name, customer_phone, sale_date, items, d
                                       item["serials"])
                 stock_db.sell_batches(cursor, company_id, item["product_id"], bill_number, item["quantity"],
                                       sale_date, item.get("batch_id"))
-            cursor.execute("""INSERT INTO sale_bills(company_id, bill_number, customer_type, shop_name, address,
-                              gstin, created_by) VALUES(%s,%s,%s,%s,%s,%s,%s)""",
-                           (company_id, bill_number, details["customer_type"], details["shop_name"],
-                            details["address"], details["gstin"], actor()))
+            if edit_bill:
+                cursor.execute("""UPDATE sale_bills SET customer_type=%s, shop_name=%s, address=%s, gstin=%s,
+                                  updated_by=%s WHERE company_id=%s AND bill_number=%s""",
+                               (details["customer_type"], details["shop_name"], details["address"],
+                                details["gstin"], actor(), company_id, bill_number))
+            else:
+                cursor.execute("""INSERT INTO sale_bills(company_id, bill_number, customer_type, shop_name,
+                                  address, gstin, created_by) VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+                               (company_id, bill_number, details["customer_type"], details["shop_name"],
+                                details["address"], details["gstin"], actor()))
             billing_db.add_charges(cursor, company_id, "sale", 0, bill_number, *charges)
 
             queue = [(mode, money(value)) for mode, value in (payments or {}).items()]
@@ -137,7 +155,7 @@ def complete_sale(company_id, customer_name, customer_phone, sale_date, items, d
                 while queue and need > 0:
                     mode, value = queue.pop(0)
                     part = min(value, need)
-                    billing_db.add_sale_payment(cursor, company_id, number, part, mode, sale_date)
+                    billing_db.add_sale_payment(cursor, company_id, number, part, mode, paid_day)
                     need -= part
                     if value > part:
                         queue.insert(0, (mode, value - part))

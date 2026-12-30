@@ -3,6 +3,7 @@ from datetime import date
 
 import pandas as pd
 import streamlit as st
+from utils.lists import list_controls
 
 from database.auth_db import get_company_details
 from database.capital_db import REVERSAL, add_capital, get_capital, reverse_capital
@@ -136,7 +137,13 @@ def history(company_id, entries, reversed_):
     if not table:
         st.info("No entries found.")
         return
-    show_table(company_id, "Capital transaction history", table, "capital_history")
+    company = (get_company_details(company_id) or {}).get("company_name") or ""
+    order, _, _ = list_controls(
+        pd.DataFrame(table), "capital", "capital_history", "Capital transaction history",
+        make_pdf=lambda frame: statement_pdf(f"{company} - Capital transaction history", pd.DataFrame(
+            [{k.replace(" (₹)", ""): f"{v:,.2f}" if isinstance(v, float) else v for k, v in row.items()}
+             for row in frame.to_dict("records")])))
+    st.dataframe([table[i] for i in order], hide_index=True, use_container_width=True)
 
     open_ids = [e["entry_id"] for e in entries if status_of(e, reversed_) == "Active"]
     if can(PAGE, "Delete") and open_ids:

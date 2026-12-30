@@ -483,7 +483,7 @@ def product_is_used(company_id, product_id):
 def stock_counts(company_id):
     return _fetch_all("""SELECT COUNT(*) AS total,
         SUM(is_active=1 AND stock_quantity>0 AND stock_quantity<=minimum_stock) AS low,
-        SUM(is_active=1 AND stock_quantity<=0) AS empty, SUM(is_active=1) AS active,
+        SUM(is_active=1 AND stock_quantity<=0) AS `empty`, SUM(is_active=1) AS active,
         SUM(stock_quantity*purchase_price) AS value FROM products WHERE company_id=%s""", (company_id,))[0]
 
 

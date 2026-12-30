@@ -3,6 +3,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 import streamlit as st
+from utils.lists import list_controls
 
 from database.security_db import full_history
 from utils.dashboard_charts import header, kpi_cards
@@ -14,9 +15,9 @@ def show(rows, name):
         st.info("Nothing to show for these filters.")
         return
     frame = pd.DataFrame(rows)
-    st.dataframe(frame, hide_index=True, width="stretch")
-    st.download_button("Download CSV", frame.to_csv(index=False).encode("utf-8-sig"),
-                       f"{name}.csv", "text/csv", key=f"csv_{name}")
+    order, _, _ = list_controls(frame, f"login_{name}", name, f"Login history: {name}", search=True)
+    if order:
+        st.dataframe(frame.iloc[order], hide_index=True, width="stretch")
 
 
 def login_history_page(company_id):

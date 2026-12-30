@@ -4,13 +4,13 @@ from datetime import date, timedelta
 from io import BytesIO
 from xml.sax.saxutils import escape
 
-from reportlab.graphics.charts.barcharts import VerticalBarChart
-from reportlab.graphics.shapes import Drawing
+from matplotlib.figure import Figure
+import seaborn as sns
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from database import get_products
 from database.billing_db import opening_balances
@@ -113,6 +113,20 @@ def summary_rows(data):
     return [{"Measure": n, "This period": round(a, 2), "Previous period": round(b, 2)} for n, a, b in rows]
 
 
+def trend_image(trend):
+    figure = Figure(figsize=(7, 2.6), layout="constrained")
+    ax = figure.subplots()
+    sns.barplot(x=[k[5:] for k, _ in trend], y=[v for _, v in trend], color="#6C4CF1", ax=ax)
+    ax.tick_params(axis="x", rotation=45, labelsize=7)
+    ax.tick_params(axis="y", labelsize=8)
+    ax.set_ylabel("Rs.", fontsize=8)
+    sns.despine(ax=ax)
+    picture = BytesIO()
+    figure.savefig(picture, format="png", dpi=180)
+    picture.seek(0)
+    return Image(picture, width=175 * mm, height=65 * mm)
+
+
 def report_pdf(company, data):
     styles = getSampleStyleSheet()
     text = lambda v, style="Normal": Paragraph(escape(str(v)), styles[style])
@@ -133,17 +147,7 @@ def report_pdf(company, data):
     story += [text(f"{n}. {note}") for n, note in enumerate(data["notes"], start=1)]
 
     if data["trend"]:
-        drawing = Drawing(500, 170)
-        chart = VerticalBarChart()
-        chart.x, chart.y, chart.width, chart.height = 45, 35, 440, 125
-        chart.data = [[v for _, v in data["trend"]]]
-        chart.categoryAxis.categoryNames = [k[5:] for k, _ in data["trend"]]
-        chart.categoryAxis.labels.angle, chart.categoryAxis.labels.fontSize = 45, 7
-        chart.categoryAxis.labels.boxAnchor = "ne"
-        chart.valueAxis.valueMin = 0
-        chart.bars[0].fillColor = BLUE
-        drawing.add(chart)
-        story += [text("Sales trend", "Heading2"), drawing]
+        story += [text("Sales trend", "Heading2"), trend_image(data["trend"])]
 
     for title, key in (("Top products", "products"), ("Sales by category", "categories"),
                        ("Top customers", "customers"), ("Money received by mode", "modes"),

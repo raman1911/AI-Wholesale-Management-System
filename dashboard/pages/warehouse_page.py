@@ -3,7 +3,9 @@ from datetime import date, timedelta
 from io import BytesIO
 from xml.sax.saxutils import escape
 
+import pandas as pd
 import streamlit as st
+from utils.lists import list_controls
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
@@ -191,7 +193,13 @@ def stock(warehouses, lines):
     shown = [x for x in lines if place in ("All", x["warehouse"]) and search in x["product"].lower()]
     if any(x["stock"] < 0 for x in shown):
         st.warning("A negative figure means more was sold than this warehouse held. Transfer stock back to it.")
-    show_table("Warehouse-wise stock", [stock_row(x) for x in shown], "warehouse_stock")
+    table = [stock_row(x) for x in shown]
+    if not table:
+        st.info("Nothing to show yet.")
+        return
+    order, _, _ = list_controls(pd.DataFrame(table), "stock", "warehouse_stock", "Warehouse-wise stock",
+                                make_pdf=lambda frame: table_pdf("Warehouse-wise stock", frame.to_dict("records")))
+    st.dataframe([table[i] for i in order], hide_index=True, use_container_width=True)
 
 
 def transfer_tab(company_id, warehouses, lines, transfers):

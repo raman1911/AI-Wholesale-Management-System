@@ -4,6 +4,7 @@ import pandas as pd
 from utils.gst import RATES
 from utils.access import can
 import streamlit as st
+from utils.lists import list_controls
 from database.inventory_db import get_products, product_is_used
 from database.inventory_db import save_product
 from database.inventory_db import record_prices, get_price_history
@@ -20,7 +21,6 @@ from database.inventory_db import stock_counts
 from database.utils_db import DatabaseError
 from utils.numbers import quantity
 from utils.dashboard_charts import FILES, attachments
-from dashboard.pages.warehouse_page import table_pdf
 from database import inventory_db as inv
 from utils.setup_check import setup_alert
 from utils.inventory_ui import AMBER, GREEN, RED, bar, card, top
@@ -76,12 +76,14 @@ def catalogue(company_id, shown, free, found, can_edit, can_status):
     """Product table on the left, details and actions of the picked row on the right."""
     left, right = st.columns([3, 1])
     with left:
+        order, _, token = list_controls(export_table(shown, free), "products", "products", "Products")
+        shown = [shown[i] for i in order]
         rows = [{"SKU": p.get("product_code") or f"PRD{p['product_id']:04d}", "Name": p["product_name"],
                  "Category": p["category"] or "-", "Stock": float(p["stock_quantity"] or 0),
                  "Unit": p.get("unit") or "-", "Price": float(p["selling_price"] or 0),
                  "Status": "Inactive" if p.get("is_active") == 0 else stock_level(p)} for p in shown]
         event = st.dataframe(rows, hide_index=True, width="stretch", on_select="rerun",
-                             selection_mode="single-row", key="product_table",
+                             selection_mode="single-row", key=f"product_table_{token}",
                              column_config={"Price": st.column_config.NumberColumn("Price (₹)", format="%.2f")})
     picked = [i for i in event.selection.rows if i < len(shown)]
     with right, card("Product panel"):
@@ -161,7 +163,6 @@ def products_page_content(company_id):
         st.info("No products found.")
         return
     catalogue(company_id, shown, free, found, can_edit, can_status)
-    export_list(shown, free)
 
 def show_basic(row, p, found):
     row["Product Name"].write(label(p))
@@ -192,17 +193,12 @@ def available_stock(company_id):
     return free
 
 
-def export_list(shown, free):
-    table = pd.DataFrame([{"SKU": f"PRD{p['product_id']:04d}", "Code": p.get("product_code") or "",
-                           "Product": p["product_name"], "Category": p["category"] or "", "Brand": p["brand"] or "",
-                           "Unit": p["unit"] or "", "HSN": p.get("hsn_code") or "",
-                           "Price": p["selling_price"] or 0, "Stock": p["stock_quantity"],
-                           "Available": free.get(p["product_id"], p["stock_quantity"])} for p in shown])
-    col1, col2 = st.columns(2)
-    col1.download_button("⬇️ Export list (CSV)", table.to_csv(index=False), "product_list.csv", "text/csv",
-                         on_click="ignore")
-    col2.download_button("⬇️ Export list (PDF)", table_pdf("Product list", table.to_dict("records")), "product_list.pdf",
-                         "application/pdf", on_click="ignore")
+def export_table(shown, free):
+    return pd.DataFrame([{"SKU": f"PRD{p['product_id']:04d}", "Code": p.get("product_code") or "",
+                          "Product": p["product_name"], "Category": p["category"] or "", "Brand": p["brand"] or "",
+                          "Unit": p["unit"] or "", "HSN": p.get("hsn_code") or "",
+                          "Price": float(p["selling_price"] or 0), "Stock": float(p["stock_quantity"] or 0),
+                          "Available": float(free.get(p["product_id"], p["stock_quantity"]) or 0)} for p in shown])
 
 
 def expiry_alert(company_id):

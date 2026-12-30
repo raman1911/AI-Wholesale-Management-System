@@ -1,7 +1,9 @@
 """Return entry and return history, shared by Purchase and Sales."""
 from datetime import date
 
+import pandas as pd
 import streamlit as st
+from utils.lists import list_controls
 
 from database.returns_db import add_return, get_returns, return_factor
 from database.stock_db import bill_serials
@@ -60,4 +62,6 @@ def return_history(company_id, kind):
     col1, col2 = st.columns(2)
     col1.metric("Returns", len(table))
     col2.metric("Total value", f"₹{sum(r['Value (₹)'] for r in table):,.2f}")
-    st.dataframe(table, hide_index=True, use_container_width=True)
+    order, _, _ = list_controls(pd.DataFrame(table), f"returns_{kind}", f"{kind}_returns", f"{kind.title()} returns")
+    if order:
+        st.dataframe([table[i] for i in order], hide_index=True, use_container_width=True)

@@ -3,6 +3,7 @@ from datetime import date
 from urllib.parse import quote
 
 import streamlit as st
+from utils.lists import list_controls
 from database import get_products
 from database.auth_db import get_company_details
 from database.suppliers_db import get_suppliers
@@ -32,6 +33,7 @@ from database.utils_db import _fetch_all
 from utils.gst import RATES
 from utils.inventory_ui import warehouse_box
 from utils.rough_bill import order_totals
+from utils.failure_box import failure_box
 
 
 def purchase_page_content(company_id):
@@ -343,16 +345,21 @@ def order_history(company_id):
     waiting = [o for o in waiting if firm in ("All", o["company_name"])]
 
     widths = [1, 2, 3, 3, 2, 1]
-    st.caption(f"No. of orders: {len(waiting)}")
+    products = {o["order_id"]: ", ".join(i["product_name"] for i in order_items(company_id, o["order_id"]))
+                for o in waiting}
+    order, start, _ = list_controls(pd.DataFrame([{"Order No": rough_no(o["order_id"]), "Supplier": o["company_name"],
+                                    "Products": products[o["order_id"]], "Date": str(o["order_date"]),
+                                    **({} if view == "Waiting" else {"Bill No": o["bill_number"] or "-"})}
+                                   for o in waiting]), f"orders_{view}", "order_slips", f"{view} order slips", search=True)
     for column, title in zip(st.columns(widths), ["Sr No", "Order No", "Supplier", "Products", "Date", "Open" if view == "Waiting" else "Bill No"]):
         column.markdown(f"**{title}**")
 
-    for sr, o in enumerate(waiting, start=1):
+    for sr, o in enumerate((waiting[i] for i in order), start=start + 1):
         row = st.columns(widths)
         row[0].write(sr)
         row[1].write(rough_no(o["order_id"]))
         row[2].write(o["company_name"])
-        row[3].write(", ".join(i["product_name"] for i in order_items(company_id, o["order_id"])))
+        row[3].write(products[o["order_id"]])
         row[4].write(str(o["order_date"]))
         if view == "Waiting":
             if row[5].button("📝", key=f"open_{o['order_id']}"):
@@ -517,19 +524,19 @@ def bills_and_payments(company_id):
         st.info("No bills found.")
         return
 
-    # show 20 bills at a time so the page stays fast
-    pages = (len(shown) - 1) // 20 + 1
-    page = st.number_input(f"Page (of {pages})", min_value=1, max_value=pages, step=1) if pages > 1 else 1
+    order, start, _ = list_controls(pd.DataFrame([{"Bill": b["bill_number"], "Supplier": b["company_name"],
+                                    "Date": str(b["bill_date"]), "Total": b["total"], "Paid": b["paid"],
+                                    "To pay": b["left"], "Status": b["status"]} for b in shown]),
+                                    "purchase_bills", "purchase_bills", "Purchase bills", search=True)
 
     widths = [1, 2, 3, 2, 2, 2, 2, 1]
-    st.caption(f"No. of bills: {len(shown)}")
     titles = ["Sr No", "Bill No", "Supplier", "Date", "Total", "To pay", "Status", "Open"]
     for column, title in zip(st.columns(widths), titles):
         column.markdown(f"**{title}**")
 
-    for number, b in enumerate(shown[(page - 1) * 20:page * 20]):
+    for number, b in enumerate(shown[i] for i in order):
         row = st.columns(widths)
-        row[0].write((page - 1) * 20 + number + 1)
+        row[0].write(start + number + 1)
         row[1].write(b["bill_number"])
         row[2].write(b["company_name"])
         row[3].write(str(b["bill_date"]))
@@ -556,6 +563,8 @@ def bill_popup(company_id, bill):
     if payments:
         st.dataframe([{"Sr No": n + 1, "Amount": float(x["amount"]), "Mode": x["mode"] or "-", "Date": str(x["paid_date"])}
                       for n, x in enumerate(payments)], hide_index=True)
+    if can("Purchase", "Payments"):
+        failure_box(company_id, "purchase", bill["supplier_id"], bill["bill_number"])
 
     if bill["left"] > 0 and not can("Purchase", "Payments"):
         st.info("You do not have access to add payments.")

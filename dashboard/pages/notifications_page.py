@@ -1,6 +1,7 @@
 """Notifications Page."""
 import pandas as pd
 import streamlit as st
+from utils.lists import list_controls
 
 from database import notifications_db as db
 from utils.dashboard_charts import header, kpi_cards
@@ -32,9 +33,12 @@ def notifications_page(company_id):
     if table.empty:
         st.info("No notifications match these filters.")
     else:
-        picked = st.dataframe(table.drop(columns="key"), hide_index=True, width="stretch",
-                              on_select="rerun", selection_mode="multi-row", key="alert_rows")
-        keys = table["key"].iloc[picked.selection.rows].tolist()
+        order, _, token = list_controls(table.drop(columns="key"), "alerts", "notifications", "Notifications",
+                                        search=True)
+        page = table.iloc[order]
+        picked = st.dataframe(page.drop(columns="key"), hide_index=True, width="stretch",
+                              on_select="rerun", selection_mode="multi-row", key=f"alert_rows_{token}")
+        keys = page["key"].iloc[[i for i in picked.selection.rows if i < len(page)]].tolist()
         x, y, z = st.columns(3)
         if x.button("Mark selected as read", disabled=not keys):
             db.mark(company_id, me, keys)
@@ -42,7 +46,7 @@ def notifications_page(company_id):
         if y.button("Mark selected as unread", disabled=not keys):
             db.mark(company_id, me, keys, read=False)
             st.rerun()
-        if z.button("Mark all shown as read"):
+        if z.button("Mark all filtered as read"):
             db.mark(company_id, me, table["key"].tolist())
             st.rerun()
 

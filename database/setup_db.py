@@ -155,6 +155,29 @@ TABLES = {
         used int NOT NULL DEFAULT 0""", mutable=False),
     "saved_reports": table("report_id", """company_id int NOT NULL; title varchar(150); saved_by varchar(100);
         pdf longblob; saved_at timestamp NULL DEFAULT CURRENT_TIMESTAMP""", mutable=False),
+    "notification_reads": table("read_id", """company_id int NOT NULL; user_id int NOT NULL;
+        alert_key varchar(120) NOT NULL""", "UNIQUE KEY one_read (company_id, user_id, alert_key)", mutable=False),
+    "notification_hidden": table("hidden_id", """company_id int NOT NULL; user_id int NOT NULL;
+        category varchar(40) NOT NULL""", "UNIQUE KEY one_hidden (company_id, user_id, category)", mutable=False),
+    "attendance": table("attendance_id", """company_id int NOT NULL; user_id int NOT NULL; work_date date NOT NULL;
+        status varchar(12) NOT NULL; check_in varchar(5); check_out varchar(5); note varchar(200)""",
+        "UNIQUE KEY one_day (company_id, user_id, work_date)"),
+    "leave_requests": table("leave_id", """company_id int NOT NULL; user_id int NOT NULL;
+        leave_type varchar(20) NOT NULL; from_date date NOT NULL; to_date date NOT NULL; days int NOT NULL;
+        reason varchar(300); status varchar(12) NOT NULL DEFAULT 'Pending'; decision_note varchar(300)"""),
+    "payroll": table("payroll_id", f"""company_id int NOT NULL; user_id int NOT NULL; month_key char(7) NOT NULL;
+        basic {MONEY} NOT NULL; unpaid_days decimal(5,1) NOT NULL DEFAULT 0; allowance {MONEY} NOT NULL DEFAULT 0;
+        deduction {MONEY} NOT NULL DEFAULT 0; net {MONEY} NOT NULL; status varchar(10) NOT NULL DEFAULT 'Draft';
+        paid_date date; mode varchar(30)""", "UNIQUE KEY one_slip (company_id, user_id, month_key)"),
+    "payment_failures": table("failure_id", f"""company_id int NOT NULL; kind varchar(10) NOT NULL;
+        payment_id int NOT NULL; bill_number varchar(50) NOT NULL; amount {MONEY} NOT NULL; mode varchar(30);
+        reason varchar(300) NOT NULL; failed_date date NOT NULL""",
+        "UNIQUE KEY one_failure (company_id, kind, payment_id)", mutable=False),
+    "bank_cleared": table("cleared_id", """company_id int NOT NULL; account_id int NOT NULL;
+        entry_key varchar(40) NOT NULL; cleared_date date NOT NULL""",
+        "UNIQUE KEY one_cleared (company_id, account_id, entry_key)", mutable=False),
+    "backup_settings": table("setting_id", """company_id int NOT NULL; frequency varchar(10) NOT NULL DEFAULT 'Off';
+        keep_count int NOT NULL DEFAULT 7; last_run datetime""", "UNIQUE KEY one_company (company_id)"),
     "demand_prediction_history": table("prediction_id", f"""company_id int NOT NULL; product_id int;
         forecast_date date; predicted_quantity {QTY}""", mutable=False),
     "sales_prediction_history": table("prediction_id", f"""company_id int NOT NULL; product_id int;

@@ -24,6 +24,7 @@ from database.utils_db import DatabaseError
 from utils.access import can
 from utils.dashboard_charts import RED, VIOLET, bar_chart, short, trend_chart
 from utils.numbers import show_quantity
+from utils.profit import figures
 from utils.suppliers import active, label
 from utils.dashboard_charts import header
 from utils.dashboard_charts import kpi_cards
@@ -328,23 +329,6 @@ def load_expenses(company_id):
     return [e for e in get_expenses(company_id) if not e["cancelled"]]
 
 
-def figures(start, end, lines, bills, returns, cost):
-    """Net sales and gross profit between two dates.
-
-    Net sales     = item amounts - bill discounts - customer returns
-    Cost of goods = (quantity sold - quantity returned) x current purchase price
-    Gross profit  = net sales - cost of goods
-    """
-    sold = [x for x in lines if start <= x["sale_date"] <= end]
-    back = [x for x in returns if start <= x["return_date"] <= end]
-    net = (sum(float(x["total_amount"]) for x in sold)
-           - sum(x["discount"] for x in bills if start <= x["sale_date"] <= end)
-           - sum(float(x["amount"]) for x in back))
-    goods = (sum(x["quantity"] * cost.get(x["product_id"], 0) for x in sold)
-             - sum(x["quantity"] * cost.get(x["product_id"], 0) for x in back))
-    return round(net, 2), round(net - goods, 2)
-
-
 def cards(company_id, owner, sales, purchases, stock, products, lines, bills, sale_returns,
           supplier_bills, expenses):
     today = date.today()
@@ -536,12 +520,13 @@ def overview(company_id, owner):
         items.append(("Purchase value", short_money(period_total("purchases", "total_amount", "purchase_date",
                                                     company_id, start, end))))
     if owner:
-        profit = query_value("""SELECT SUM(s.total_amount - s.quantity*p.purchase_price) AS n FROM sales s
-                        JOIN products p ON p.product_id=s.product_id
-                        WHERE s.company_id=%s AND s.sale_date BETWEEN %s AND %s""", company_id, start, end)
+        cost = {p["product_id"]: float(p["purchase_price"] or 0) for p in get_products(company_id)}
+        profit = figures(start, end, get_sale_lines(company_id), get_sale_bills(company_id),
+                         get_returns(company_id, "sale"), cost)[1]
         items += [("Supplier payables", short_money(dues(company_id, "purchase")[0])),
                   ("Est. gross profit", short_money(profit)),
                   ("Stock value", short_money(float(stock_counts(company_id)["value"] or 0)))]
+    items = [item for item in items if item[1] not in ("₹0", "₹-0")]     # nothing to show for zero
     for first in range(0, len(items), 3):
         kpi_cards(items[first:first + 3])
 
@@ -568,8 +553,8 @@ def overview(company_id, owner):
                 plt.close(figure)
     with alerts.container(border=True):
         st.subheader("Alerts", anchor=False)
-        if can("Products"):
-            counts = stock_counts(company_id)
+        counts = stock_counts(company_id) if can("Products") else {}
+        if counts.get("low") or counts.get("empty"):
             st.warning(f"{int(counts['low'] or 0)} low stock · {int(counts['empty'] or 0)} out of stock")
         for page, kind, label in (("Purchase", "purchase", "to pay"), ("Sales", "sale", "to collect")):
             if can(page):

@@ -1,11 +1,14 @@
 """Alerts built from saved records, with read marks and preferences for each user."""
 from datetime import date, datetime, timedelta
 
+from utils.login_report import suspicious
+
 from .billing_db import entries
+from .security_db import full_history
 from .utils_db import _execute_commit, _fetch_all
 
 CATEGORIES = ["Low stock", "Out of stock", "Customer payment", "Supplier payment", "Purchase order",
-              "Goods receiving", "Sales return", "Purchase return", "Expiry", "Payment success"]
+              "Goods receiving", "Sales return", "Purchase return", "Expiry", "Payment success", "Payment failure"]
 ADMIN_CATEGORIES = ["Employee", "Security"]
 
 
@@ -62,10 +65,29 @@ def alerts(company_id, admin):
 
     for table, label in (("sale_payments", "received"), ("purchase_payments", "made")):
         for r in _fetch_all(f"""SELECT payment_id, bill_number, amount, paid_date FROM {table}
-                                WHERE company_id=%s AND paid_date>=%s""", since):
+                                WHERE company_id=%s AND paid_date>=%s AND amount>0""", since):
             out.append(_alert(f"paid:{table}:{r['payment_id']}", "Payment success", "Info",
                               f"Payment of ₹{r['amount']:,.2f} {label}, bill {r['bill_number']}", r["paid_date"]))
+    for r in _fetch_all("""SELECT failure_id, bill_number, amount, mode, reason, failed_date FROM payment_failures
+                           WHERE company_id=%s AND failed_date>=%s""", since):
+        out.append(_alert(f"failed:{r['failure_id']}", "Payment failure", "Critical",
+                          f"{r['mode'] or 'Payment'} of ₹{r['amount']:,.2f} failed on bill {r['bill_number']}: "
+                          f"{r['reason']}", r["failed_date"]))
     if admin:
+        for r in _fetch_all("""SELECT l.leave_id, l.from_date, l.days, u.username, u.name FROM leave_requests l
+                JOIN users u ON u.user_id=l.user_id WHERE l.company_id=%s AND l.status='Pending'""", c):
+            out.append(_alert(f"leave:{r['leave_id']}", "Employee", "Warning",
+                              f"{r['name'] or r['username']} asked for {r['days']} day(s) of leave", r["from_date"]))
+        last_month = f"{today.replace(day=1) - timedelta(1):%Y-%m}"
+        unpaid = _fetch_all("""SELECT COUNT(*) AS n FROM payroll WHERE company_id=%s AND status='Draft'
+                               AND month_key<=%s""", (company_id, last_month))[0]["n"]
+        if unpaid:
+            out.append(_alert(f"payroll:{last_month}:{unpaid}", "Employee", "Warning",
+                              f"{unpaid} salary record(s) up to {last_month} are not paid"))
+        for number, r in enumerate(suspicious(full_history(company_id))):
+            if r["Time"].date() >= week and not r["Reason"].startswith("Account locked"):
+                out.append(_alert(f"sus:{r['User']}:{r['Time']:%Y%m%d%H%M%S}", "Security", "Critical",
+                                  f"Suspicious sign-in by {r['User']}: {r['Reason']}", r["Time"]))
         for r in _fetch_all("""SELECT l.log_id, l.changed_by, l.changed_at, u.username FROM employee_logs l
                 LEFT JOIN users u ON u.user_id=l.user_id WHERE l.company_id=%s AND l.changed_at>=%s""", since):
             out.append(_alert(f"staff:{r['log_id']}", "Employee", "Info",

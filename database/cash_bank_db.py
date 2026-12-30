@@ -39,12 +39,14 @@ def manual_entries(company_id):
 def payments(company_id):
     """Sales, purchase, expense and capital money, signed."""
     return _fetch_all("""
-        SELECT paid_date AS day, mode, 'Sale payment' AS category, bill_number AS reference, amount
-        FROM sale_payments WHERE company_id=%s
-        UNION ALL SELECT paid_date, mode, 'Purchase payment', bill_number, -amount
+        SELECT CONCAT('sale:', payment_id) AS entry_key, paid_date AS day, mode, 'Sale payment' AS category,
+               bill_number AS reference, amount FROM sale_payments WHERE company_id=%s
+        UNION ALL SELECT CONCAT('purchase:', payment_id), paid_date, mode, 'Purchase payment', bill_number, -amount
         FROM purchase_payments WHERE company_id=%s
-        UNION ALL SELECT paid_date, mode, 'Expense', '', -amount FROM expense_payments WHERE company_id=%s
-        UNION ALL SELECT entry_date, mode, kind, '', IF(kind='Owner withdrawal', -amount, amount)
+        UNION ALL SELECT CONCAT('expense:', payment_id), paid_date, mode, 'Expense', '', -amount
+        FROM expense_payments WHERE company_id=%s
+        UNION ALL SELECT CONCAT('capital:', entry_id), entry_date, mode, kind, '',
+               IF(kind='Owner withdrawal', -amount, amount)
         FROM capital_entries WHERE company_id=%s""", (company_id,) * 4)
 
 
@@ -58,3 +60,16 @@ def reconciliations(company_id, account_id):
     return _fetch_all("""SELECT statement_date, statement_balance, book_balance,
         statement_balance-book_balance AS difference FROM bank_reconciliations
         WHERE company_id=%s AND account_id=%s ORDER BY statement_date DESC""", (company_id, account_id))
+
+
+def cleared_keys(company_id, account_id):
+    return {r["entry_key"] for r in _fetch_all(
+        "SELECT entry_key FROM bank_cleared WHERE company_id=%s AND account_id=%s", (company_id, account_id))}
+
+
+def set_cleared(company_id, account_id, key, day, cleared=True):
+    if cleared:
+        return _execute_commit("""INSERT IGNORE INTO bank_cleared(company_id, account_id, entry_key, cleared_date,
+            created_by) VALUES(%s,%s,%s,%s,%s)""", (company_id, account_id, key, day, actor()))
+    return _execute_commit("DELETE FROM bank_cleared WHERE company_id=%s AND account_id=%s AND entry_key=%s",
+                           (company_id, account_id, key))

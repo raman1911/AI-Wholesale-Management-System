@@ -3,7 +3,9 @@ from calendar import monthrange
 from datetime import date, timedelta
 from io import BytesIO
 
+import pandas as pd
 import streamlit as st
+from utils.lists import list_controls
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
@@ -218,9 +220,10 @@ def all_expenses(company_id, rows):
     table = [{"No": r["expense_id"], "Date": str(r["expense_date"]), "Category": r["category"],
               "Paid to": r["payee"] or "-", "Amount": r["amount"], "Paid": r["paid"], "Due": r["due"],
               "Status": r["status"], "Repeats": REPEATS[r["recurring"]] if r["recurring"] else ""} for r in shown]
-    st.dataframe(table, hide_index=True, use_container_width=True)
-    st.download_button("⬇️ Export to PDF", expense_pdf(company_id, table), "expenses.pdf", "application/pdf",
-                       key="pdf_expenses", on_click="ignore")
+    order, _, _ = list_controls(pd.DataFrame(table), "expenses", "expenses", "Expenses",
+                                make_pdf=lambda frame: expense_pdf(company_id, frame.to_dict("records")))
+    if order:
+        st.dataframe([table[i] for i in order], hide_index=True, use_container_width=True)
     by_id = {r["expense_id"]: r for r in shown}
     picked = st.selectbox("Open expense (No)", list(by_id), index=None)
     if picked and st.button("View / edit / pay"):

@@ -2,7 +2,9 @@ import json
 import re
 from datetime import date
 
+import pandas as pd
 import streamlit as st
+from utils.lists import list_controls
 
 from database.access_db import get_user, save_access, add_log, get_log
 from database.auth_db import (add_employee, get_employees, update_employee, set_employee_status,
@@ -59,6 +61,12 @@ def employees_page_content(company_id):
         st.info("No employees found.")
         return
 
+    shown.sort(key=lambda e: e["is_active"] == 0)    # current employees first
+    order, _, _ = list_controls(pd.DataFrame([{"ID": employee_id(e["user_id"]), "Name": e["name"], "Phone": e["phone"] or "-",
+                                "Designation": e["role"] or "-",
+                                "Status": "Inactive" if e["is_active"] == 0 else "Active"} for e in shown]),
+                 "employees", "employees", "Employees")
+    shown = [shown[i] for i in order]
     working = [e for e in shown if e["is_active"] != 0]
     former = [e for e in shown if e["is_active"] == 0]
 
@@ -454,6 +462,17 @@ def summary_cards(company_id):
 
 
 def employees_page(company_id):
-    header(company_id, "Employees", "Employee directory, roles and permissions.")
+    # imported here because hr_page's helpers also import from this package
+    from dashboard.pages.hr_page import attendance_tab, leave_tab, payroll_tab
+
+    header(company_id, "Employees", "Employee directory, attendance, leave and payroll.")
     kpi_cards(summary_cards(company_id))
-    employees_page_content(company_id)
+    directory, attendance, leave, payroll = st.tabs(["Directory", "Attendance", "Leave", "Payroll"])
+    with directory:
+        employees_page_content(company_id)
+    with attendance:
+        attendance_tab(company_id)
+    with leave:
+        leave_tab(company_id)
+    with payroll:
+        payroll_tab(company_id)

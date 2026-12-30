@@ -4,6 +4,7 @@ from datetime import date
 
 import pandas as pd
 import streamlit as st
+from utils.lists import list_controls
 
 from database import customers_db as db
 from database.billing_db import entries
@@ -146,12 +147,18 @@ def customers_page(company_id):
 
     listing, panel = st.columns([3, 1])
     with listing:
+        order, _, token = list_controls(pd.DataFrame([{"Name": c["name"], "Shop": c["shop_name"] or "-", "Mobile": c["phone"],
+                               "Type": c["customer_type"] or "-", "Total sales": totals[c["customer_id"]]["sales"],
+                               "Outstanding": totals[c["customer_id"]]["due"],
+                               "Status": "Active" if c["is_active"] else "Inactive"} for c in shown]),
+                                        "customers", "customers", "Customers")
+        shown = [shown[i] for i in order]
         event = st.dataframe([{"Name": c["name"], "Shop": c["shop_name"] or "-", "Mobile": c["phone"],
                                "Type": c["customer_type"] or "-", "Total sales": totals[c["customer_id"]]["sales"],
                                "Outstanding": totals[c["customer_id"]]["due"],
                                "Status": "Active" if c["is_active"] else "Inactive"} for c in shown],
                              hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
-                             key="customer_table")
+                             key=f"customer_table_{token}")
     picked = [i for i in event.selection.rows if i < len(shown)]
     chosen = shown[picked[0]] if picked else None
     with panel, card("Customer profile"):

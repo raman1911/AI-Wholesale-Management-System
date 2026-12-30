@@ -28,3 +28,10 @@ def list_reports(company_id):
 def get_report_pdf(company_id, report_id):
     row = _fetch_one("SELECT pdf FROM saved_reports WHERE company_id=%s AND report_id=%s", (company_id, report_id))
     return bytes(row["pdf"]) if row else b""
+
+
+def get_sales_by_person(company_id, start, end):
+    return _fetch_all("""SELECT created_by AS user_id, COUNT(DISTINCT bill_number) AS bills,
+                         SUM(total_amount) AS sales FROM sales
+                         WHERE company_id=%s AND sale_date BETWEEN %s AND %s GROUP BY created_by""",
+                      (company_id, start, end))
