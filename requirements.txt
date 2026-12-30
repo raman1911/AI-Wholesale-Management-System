@@ -1,15 +1,20 @@
-streamlit
+# Web app
+streamlit>=1.50
 streamlit-autorefresh
+
+# Database and login
 mysql-connector-python
-pandas
-numpy
-matplotlib
-seaborn
-scikit-learn
-plotly
-joblib
-Pillow
-altair
-reportlab
 bcrypt
 python-dotenv
+
+# Data and machine learning
+pandas
+numpy
+scipy
+scikit-learn
+
+# Charts and PDF
+matplotlib
+seaborn
+altair
+reportlab
