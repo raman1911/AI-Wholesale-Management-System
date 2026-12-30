@@ -5,7 +5,7 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
-from authentication.session import end_session
+from authentication.login import end_session
 from database.users_db import check_password
 from database.users_db import add_history
 from services import company_backup as cb

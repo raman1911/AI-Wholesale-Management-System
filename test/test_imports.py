@@ -1,4 +1,4 @@
-"""Every "from our_module import name" must exist. Needs no database. Run: python test/test_imports.py"""
+"""Every "from our_module import name" must exist. Needs no database. """
 import ast
 import pathlib
 
@@ -22,24 +22,24 @@ def defined(path):
     return names
 
 
-problems = []
-for file in ROOT.rglob("*.py"):
-    if SKIP & set(file.relative_to(ROOT).parts):
-        continue
-    for node in ast.walk(tree(file)):
-        if not isinstance(node, ast.ImportFrom) or not node.module:
+def test_every_local_import_exists():
+    problems = []
+    for file in ROOT.rglob("*.py"):
+        if SKIP & set(file.relative_to(ROOT).parts):
             continue
-        base = ROOT if node.level == 0 else file.parents[node.level - 1]
-        target = base.joinpath(*node.module.split("."))
-        source = target.with_suffix(".py") if target.with_suffix(".py").exists() else target / "__init__.py"
-        if not source.exists():
-            continue        # an installed library
-        if source == file:
-            problems.append(f"{file.relative_to(ROOT)}: imports from itself")
-            continue
-        for alias in node.names:
-            if alias.name != "*" and alias.name not in defined(source) and not (target / f"{alias.name}.py").exists():
-                problems.append(f"{file.relative_to(ROOT)}: '{alias.name}' is not in {node.module}")
+        for node in ast.walk(tree(file)):
+            if not isinstance(node, ast.ImportFrom) or not node.module:
+                continue
+            base = ROOT if node.level == 0 else file.parents[node.level - 1]
+            target = base.joinpath(*node.module.split("."))
+            source = target.with_suffix(".py") if target.with_suffix(".py").exists() else target / "__init__.py"
+            if not source.exists():
+                continue        # an installed library
+            if source == file:
+                problems.append(f"{file.relative_to(ROOT)}: imports from itself")
+                continue
+            for alias in node.names:
+                if alias.name != "*" and alias.name not in defined(source) and not (target / f"{alias.name}.py").exists():
+                    problems.append(f"{file.relative_to(ROOT)}: '{alias.name}' is not in {node.module}")
 
-assert not problems, "\n".join(problems)
-print("All checks passed.")
+    assert not problems, "\n".join(problems)

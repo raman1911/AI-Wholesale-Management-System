@@ -16,7 +16,7 @@ from dashboard.pages.reports_page import reports_page
 from dashboard.pages.business_analytics_page import business_analytics_page
 from dashboard.pages.employees_page import employees_page
 from dashboard.pages.expenses_page import expenses_page
-from authentication.account import history_popup, deactivate_popup
+from dashboard.settings import history_popup, deactivate_popup
 from dashboard.pages.customers_page import customers_page
 from dashboard.pages.cash_bank_page import cash_bank_page
 from dashboard.pages.warehouse_page import warehouse_page

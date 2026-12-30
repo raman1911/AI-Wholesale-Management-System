@@ -100,17 +100,28 @@ def search_records(company_id, text):
                 st.dataframe(pd.DataFrame(rows), hide_index=True)
 
 
+# One look for tabs and buttons on every page; colors follow .streamlit/config.toml
+STYLE = """<style>
+.stTabs [role="tablist"] {background:#FFFFFF; border:1px solid #DDE4EF; border-radius:10px; padding:4px; gap:4px;
+                         flex-wrap:wrap;}
+.stTabs [role="tab"] {height:36px; padding:0 14px; border-radius:7px;}
+.stTabs [role="tab"][aria-selected="true"] {background:#2F6FED;}
+.stTabs [role="tab"][aria-selected="true"] p {color:#FFFFFF; font-weight:600;}
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {display:none;}
+.stButton button, .stDownloadButton button {min-height:40px; font-weight:600;}
+</style>"""
+
+
 def header(company_id, title, subtitle):
-    """Page title, search box and breadcrumb."""
+    """Page title, search box and notification bell. subtitle is no longer shown, to keep pages clean."""
+    st.html(STYLE)
     left, right, bell = st.columns([6, 3, 1], vertical_alignment="bottom")
     if st.session_state["user"]["role"] == "Admin":
         bell.button("🔔", key="bell", help="Notifications", on_click=st.session_state.__setitem__,
                     args=("menu", "🔔 Notifications"))
     left.title(title, anchor=False)
-    left.caption(subtitle)
     text = right.text_input("Search", placeholder="Search products or suppliers",
                             label_visibility="collapsed", key="global_search").strip()
-    st.caption(f"Workspace / {title}")
     if text:
         search_records(company_id, text)
 

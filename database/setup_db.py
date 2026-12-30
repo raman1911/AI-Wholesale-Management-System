@@ -102,7 +102,8 @@ TABLES = {
     "sales": table("sale_id", f"""company_id int NOT NULL; product_id int NOT NULL; bill_number varchar(20);
         customer_name varchar(100); customer_phone varchar(20); quantity {QTY} NOT NULL;
         selling_price {MONEY} NOT NULL; total_amount {MONEY} NOT NULL; sale_date date NOT NULL; hsn_code varchar(20);
-        gst_rate decimal(5,2); taxable_amount {MONEY}; gst_amount {MONEY}; tax_inclusive int; warehouse_id int"""),
+        gst_rate decimal(5,2); taxable_amount {MONEY}; gst_amount {MONEY}; tax_inclusive int; warehouse_id int;
+        cost_price {MONEY}"""),
     "sale_bills": table(None, """company_id int NOT NULL; bill_number varchar(20) NOT NULL;
         customer_type varchar(30); shop_name varchar(150); address text; gstin varchar(15)""",
         "PRIMARY KEY (company_id, bill_number)"),
@@ -155,6 +156,8 @@ TABLES = {
         used int NOT NULL DEFAULT 0""", mutable=False),
     "saved_reports": table("report_id", """company_id int NOT NULL; title varchar(150); saved_by varchar(100);
         pdf longblob; saved_at timestamp NULL DEFAULT CURRENT_TIMESTAMP""", mutable=False),
+    "festivals": table("festival_id", """company_id int NOT NULL; festival_date date NOT NULL;
+        name varchar(100) NOT NULL""", "UNIQUE KEY one_festival (company_id, festival_date, name)"),
     "notification_reads": table("read_id", """company_id int NOT NULL; user_id int NOT NULL;
         alert_key varchar(120) NOT NULL""", "UNIQUE KEY one_read (company_id, user_id, alert_key)", mutable=False),
     "notification_hidden": table("hidden_id", """company_id int NOT NULL; user_id int NOT NULL;

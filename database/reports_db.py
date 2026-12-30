@@ -10,8 +10,8 @@ from database.users_db import full_history
 # Data for reports, and reports saved inside the app.
 
 def get_sale_lines(company_id):
-    return _fetch_all("""SELECT s.sale_date, s.product_id, s.quantity, s.total_amount, p.product_name,
-                         p.category, p.purchase_price, p.unit_quantity, p.unit
+    return _fetch_all("""SELECT s.sale_date, s.product_id, s.quantity, s.total_amount, s.bill_number, p.product_name,
+                         p.category, COALESCE(s.cost_price, p.purchase_price) AS purchase_price, p.unit_quantity, p.unit
                          FROM sales s LEFT JOIN products p ON p.product_id = s.product_id
                          WHERE s.company_id=%s""", (company_id,))
 

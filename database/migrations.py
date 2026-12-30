@@ -151,6 +151,27 @@ def add_receiving_tables(cursor):
 
 from .finance_db import create_tables
 
+def add_sale_cost(cursor):
+    """Adds sales.cost_price. Old lines get the last price paid on or before the sale: an estimate."""
+    create_missing(cursor)
+    cursor.execute("""SELECT company_id, product_id, purchase_date, purchase_price FROM purchases
+                      WHERE purchase_price > 0 ORDER BY purchase_date, purchase_id""")
+    bought = {}
+    for company, product, day, price in cursor.fetchall():
+        bought.setdefault((company, product), []).append((day, price))
+    cursor.execute("SELECT company_id, product_id, purchase_price FROM products")
+    current = {(company, product): price for company, product, price in cursor.fetchall()}
+    cursor.execute("SELECT sale_id, company_id, product_id, sale_date FROM sales WHERE cost_price IS NULL")
+    updates = []
+    for sale, company, product, day in cursor.fetchall():
+        history = bought.get((company, product), [])
+        earlier = [price for when, price in history if when <= day]
+        price = earlier[-1] if earlier else (history[0][1] if history else current.get((company, product)))
+        updates.append((price, sale))
+    if updates:
+        cursor.executemany("UPDATE sales SET cost_price=%s WHERE sale_id=%s", updates)
+
+
 MIGRATIONS = [(1, "rename old tables and columns", rename_old_names),
               (2, "create missing tables and columns", create_missing),
               (3, "decimal money and quantities", use_decimals),
@@ -166,7 +187,8 @@ MIGRATIONS = [(1, "rename old tables and columns", rename_old_names),
               (13, "cash and bank accounts", create_tables),
               (14, "HSN and SAC codes", create_missing),
               (15, "login session, device and IP", create_missing),
-              (16, "attendance, leave, payroll, notifications, reconciliation and backup settings",
+              (16, "historical sale cost and festival calendar", add_sale_cost),
+              (17, "attendance, leave, payroll, notifications, reconciliation and backup settings",
                add_login_security)]
 
 

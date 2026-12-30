@@ -2,8 +2,8 @@ import streamlit as st
 st.secrets.load_if_toml_exists()
 from authentication.login import login_page
 from authentication.registration import registration_page
-from authentication.recovery import forgot_password_page, verify_email_page
-from authentication.session import check_session
+from authentication.login import forgot_password_page, verify_email_page
+from authentication.login import check_session
 from dashboard.dashboard import dashboard_page
 from database.migrations import pending
 from database.core_db import DatabaseError, set_actor_provider

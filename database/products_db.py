@@ -448,8 +448,15 @@ def update_product(product_id, company_id, product_name, category, brand, unit, 
     WHERE product_id=%s AND company_id=%s
     """
 
+    old = _fetch_one("SELECT stock_quantity FROM products WHERE product_id=%s AND company_id=%s",
+                     (product_id, company_id))
     saved = _execute_commit(query, (product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, product_id, company_id))
     if saved:
+        change = qty(stock_quantity) - qty(old["stock_quantity"] or 0) if old else 0
+        if change:     # logged so past stock levels can be worked out
+            _execute_commit("""INSERT INTO stock_movements(company_id, product_id, warehouse_id, kind, quantity,
+                               note, move_date, created_by) VALUES(%s,%s,0,'Adjustment',%s,'Product edit',%s,%s)""",
+                            (company_id, product_id, change, date.today(), actor()))
         record_prices(company_id)
     return saved
 

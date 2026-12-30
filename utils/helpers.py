@@ -105,8 +105,15 @@ def figures(start, end, lines, bills, returns, cost):
     net = (sum(float(x["total_amount"]) for x in sold)
            - sum(x["discount"] for x in bills if start <= x["sale_date"] <= end)
            - sum(float(x["amount"]) for x in back))
-    goods = (sum(float(x["quantity"]) * cost.get(x["product_id"], 0) for x in sold)
-             - sum(float(x["quantity"]) * cost.get(x["product_id"], 0) for x in back))
+    # cost recorded on each sale line; a return takes the cost of the line it came from
+    at_sale = {(x.get("bill_number"), x["product_id"]): float(x["purchase_price"])
+               for x in lines if x.get("purchase_price") is not None}
+
+    def unit_cost(x):
+        return at_sale.get((x.get("bill_number"), x["product_id"]), cost.get(x["product_id"], 0))
+
+    goods = (sum(float(x["quantity"]) * unit_cost(x) for x in sold)
+             - sum(float(x["quantity"]) * unit_cost(x) for x in back))
     return round(net, 2), round(net - goods, 2)
 
 

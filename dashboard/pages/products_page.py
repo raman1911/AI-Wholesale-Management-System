@@ -759,7 +759,9 @@ def extra_tools(company_id):
             try:
                 changed = inv.apply_updates(company_id, pd.read_csv(upload, dtype=str, keep_default_na=False))
                 st.success(f"{changed} products updated.")
-            except (ValueError, KeyError, DatabaseError) as error:
+            except KeyError:
+                st.error("Nothing was changed. The file is missing a required column.")
+            except (ValueError, DatabaseError) as error:
                 st.error(f"Nothing was changed. {error}")
 
 

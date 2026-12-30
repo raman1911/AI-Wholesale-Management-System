@@ -53,12 +53,15 @@ def complete_sale(company_id, customer_name, customer_phone, sale_date, items, d
         with transaction() as cursor:
             cursor.execute("SELECT COUNT(*) FROM warehouses WHERE company_id=%s", (company_id,))
             has_warehouses = cursor.fetchone()[0] > 0
+            old_costs = {}
             if edit_bill:     # puts the old stock back first, inside the same transaction
                 old_name, old_total, sale_date, copy = remove_lines(cursor, company_id, edit_bill)
                 cursor.execute("""INSERT INTO cancelled_bills(company_id, bill_number, customer_name, total,
                                   reason, details, created_by) VALUES(%s,%s,%s,%s,%s,%s,%s)""",
                                (company_id, edit_bill, old_name, old_total, f"Edited: {reason}"[:300],
                                 json.dumps(copy, default=str), actor()))
+                # an edited bill keeps the cost recorded when the goods were first sold
+                old_costs = {line["product_id"]: line.get("cost_price") for line in copy["sales"]}
             stock_before = {}
             # products are locked in the same order by every sale, which avoids deadlocks
             for item in sorted(items, key=lambda i: i["product_id"]):
@@ -110,18 +113,20 @@ def complete_sale(company_id, customer_name, customer_phone, sale_date, items, d
                 price = money(item["selling_price"])
                 if price < 0:
                     refuse("Selling price cannot be negative.")
-                cursor.execute("SELECT hsn_code FROM products WHERE company_id=%s AND product_id=%s",
+                cursor.execute("SELECT hsn_code, purchase_price FROM products WHERE company_id=%s AND product_id=%s",
                                (company_id, item["product_id"]))
-                hsn = cursor.fetchone()[0]
+                hsn, cost = cursor.fetchone()
+                if old_costs.get(item["product_id"]) is not None:
+                    cost = old_costs[item["product_id"]]
                 place = stock_db.away(cursor, company_id, item["product_id"], warehouse_id)
                 cursor.execute("""INSERT INTO sales(company_id, product_id, customer_name, customer_phone, quantity,
                                   selling_price, total_amount, sale_date, hsn_code, gst_rate, taxable_amount,
-                                  gst_amount, tax_inclusive, warehouse_id, created_by)
-                                  VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                  gst_amount, tax_inclusive, warehouse_id, created_by, cost_price)
+                                  VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                                (company_id, item["product_id"], customer_name, customer_phone, item["quantity"],
                                 price, money(item["quantity"] * price), sale_date, hsn,
                                 money(item.get("gst_rate")) if taxed else None, taxable, gst,
-                                int(bool(item.get("tax_inclusive"))), place, actor()))
+                                int(bool(item.get("tax_inclusive"))), place, actor(), cost))
                 sale_ids.append(cursor.lastrowid)
                 cursor.execute("""UPDATE products SET stock_quantity=stock_quantity-%s, updated_by=%s
                                   WHERE product_id=%s AND company_id=%s""",

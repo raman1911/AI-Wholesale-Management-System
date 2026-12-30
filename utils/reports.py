@@ -171,7 +171,7 @@ def report_pdf(company, data):
 # Profit and loss, returns and employee figures for the Reports page.
 
 def profit_and_loss(company_id, start, end):
-    """(statement, expenses by category). An estimate that uses current purchase prices."""
+    """(statement, expenses by category). Uses the cost recorded on each sale line."""
     cost = {p["product_id"]: float(p["purchase_price"] or 0) for p in get_products(company_id) or []}
     lines, bills = get_sale_lines(company_id), get_sale_bills(company_id)
     returns = get_returns(company_id, "sale")

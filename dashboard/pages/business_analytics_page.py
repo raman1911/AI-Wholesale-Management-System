@@ -1,3 +1,5 @@
+import logging
+
 import numpy as np
 import pandas as pd
 import seaborn as sns
@@ -7,19 +9,28 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
 from datetime import date, timedelta
 
-from dashboard.advisor import smart_advisor
 from database import get_products
 from database.users_db import get_company_details
 from database.sales_db import get_demand_predictions, save_demand_prediction
 from database.sales_db import get_sales_predictions, save_sales_prediction
-from database.core_db import _fetch_all
+from database.core_db import _execute_commit, _fetch_all, actor
 
-from ml_models.forecasting import daily_table, forecast, repurchase
+from ml_models.forecasting import FESTIVALS, daily_table, forecast, out_of_stock, repurchase
 from ml_models.recommendation import business_insights
 from utils.dashboard_charts import header, short
+from urllib.parse import quote
+from database.products_db import company_prices
+from database.purchases_db import create_order, get_order_items, get_orders, get_suppliers
+from database.reports_db import get_sale_lines
+from database.sales_db import get_sale_bills
+from utils.ui import can
+from utils.rules import active, credit_risk, health_score, label, restock_plan, sellers, sold_recently
 
 
 MONEY = "₹{:,.0f}".format
+
+
+log = logging.getLogger("analytics")
 
 
 def _load(sql, company_id, date_col, numbers):
@@ -33,7 +44,7 @@ def _load(sql, company_id, date_col, numbers):
 
 def load_data(company_id, products):
     sales = _load("SELECT s.product_id, s.bill_number, s.customer_name, s.customer_phone, b.customer_type, "
-                  "s.quantity, s.total_amount, s.sale_date FROM sales s LEFT JOIN sale_bills b "
+                  "s.quantity, s.total_amount, s.cost_price, s.sale_date FROM sales s LEFT JOIN sale_bills b "
                   "ON b.company_id=s.company_id AND b.bill_number=s.bill_number WHERE s.company_id=%s",
                   company_id, "sale_date", ["quantity", "total_amount"])
     buys = _load("SELECT t.product_id, s.company_name, t.quantity, t.purchase_price, t.total_amount, t.purchase_date "
@@ -44,14 +55,71 @@ def load_data(company_id, products):
     items = pd.DataFrame(products)
     for col in ("stock_quantity", "minimum_stock", "purchase_price"):
         items[col] = pd.to_numeric(items[col]).fillna(0).astype(float)
+    # names are shown and grouped everywhere, so repeated names get their product ID
+    repeated = items.product_name.str.strip().str.lower().duplicated(keep=False)
+    items.loc[repeated, "product_name"] += " (#" + items.loc[repeated, "product_id"].astype(str) + ")"
     info = items.set_index("product_id")
     sales["product"] = sales.product_id.map(info.product_name)
     sales["category"] = sales.product_id.map(info.category).fillna("Other")
-    # Estimate: uses today's purchase price, not the price when sold.
-    sales["profit"] = sales.total_amount - sales.quantity * sales.product_id.map(info.purchase_price).fillna(0)
-    sales["customer"] = sales.customer_name.fillna("").replace("", "Walk-in")
+    # Cost recorded at the time of sale; today's price only if a line has none
+    cost = pd.to_numeric(sales.cost_price).fillna(sales.product_id.map(info.purchase_price)).fillna(0)
+    sales["profit"] = sales.total_amount - sales.quantity * cost.astype(float)
+    # name + phone: two customers with the same name stay separate
+    name, phone = sales.customer_name.fillna("").str.strip(), sales.customer_phone.fillna("").str.strip()
+    sales["customer"] = name.where(phone == "", name + " (" + phone + ")").str.strip()
+    sales.loc[(name == "") & (phone == ""), "customer"] = "Walk-in"
     buys["product"] = buys.product_id.map(info.product_name)
     return sales, buys, costs, items
+
+
+def load_extra(company_id, sales, items):
+    """Stock-out days, price changes and discounts for the product forecasts."""
+    sold = daily_table(sales, "product_id", "quantity")
+    if sold.empty:
+        return None
+
+    def rows(sql, columns):
+        df = pd.DataFrame(_fetch_all(sql, (company_id,)), columns=columns)
+        df[columns[-1]] = pd.to_datetime(df[columns[-1]])
+        return df
+
+    moves = [sales.assign(change=-sales.quantity, date=sales.sale_date)]
+    bought = rows("SELECT product_id, quantity, purchase_date FROM purchases WHERE company_id=%s",
+                  ["product_id", "quantity", "date"])
+    moves.append(bought.assign(change=bought.quantity.astype(float)))
+    back = rows("SELECT product_id, kind, quantity, return_date FROM returns WHERE company_id=%s",
+                ["product_id", "kind", "quantity", "date"])
+    moves.append(back.assign(change=back.quantity.astype(float) * back.kind.map({"sale": 1, "purchase": -1})))
+    other = rows("SELECT product_id, quantity, move_date FROM stock_movements WHERE company_id=%s "
+                 "AND kind NOT LIKE 'Transfer%%'", ["product_id", "quantity", "date"])
+    moves.append(other.assign(change=other.quantity.astype(float)))
+    moves = pd.concat([m[["product_id", "date", "change"]] for m in moves], ignore_index=True)
+    moves["date"] = pd.to_datetime(moves.date)
+
+    # List price on each day, compared with that product's usual price
+    prices = rows("SELECT product_id, selling_price, changed_date FROM price_history WHERE company_id=%s "
+                  "ORDER BY history_id", ["product_id", "price", "date"]).dropna()
+    price = None
+    usual = {}
+    if not prices.empty:
+        prices["price"] = prices.price.astype(float)
+        table = prices.pivot_table(index=prices.date.dt.normalize(), columns="product_id", values="price",
+                                   aggfunc="last")
+        table = table.reindex(table.index.union(sold.index)).ffill().bfill().reindex(sold.index)
+        usual = table.median().to_dict()
+        price = table / table.median().replace(0, np.nan)
+
+    # Share of each sale given away as a bill discount
+    cuts = pd.DataFrame(_fetch_all("SELECT bill_number, discount FROM bill_charges WHERE company_id=%s "
+                                   "AND kind='sale'", (company_id,)), columns=["bill_number", "discount"])
+    totals = sales.groupby("bill_number").total_amount.sum()
+    share = (cuts.groupby("bill_number").discount.sum().astype(float) / totals).dropna().clip(0, 1)
+    given = sales.assign(cut=sales.total_amount * sales.bill_number.map(share).fillna(0),
+                         day=sales.sale_date.dt.normalize()).groupby(["day", "product_id"])[["cut", "total_amount"]].sum()
+    discount = (given.cut / given.total_amount.replace(0, np.nan)).unstack().reindex(sold.index).fillna(0)
+
+    out = out_of_stock(items.set_index("product_id").stock_quantity, moves, sold)
+    return {"out": out, "price": price, "discount": discount, "usual": usual}
 
 
 def _monthly(df, date_col, value):
@@ -87,18 +155,23 @@ def _recent(df, date_col, days, back=0):
     return df[(df[date_col] > end - pd.Timedelta(days=days)) & (df[date_col] < end + pd.Timedelta(days=1))]
 
 
-@st.cache_data(ttl=3600, show_spinner="Training forecast model...")
-def _predict(df, key, value, days=30):
-    return forecast(daily_table(df, key, value), days)
+@st.cache_data(ttl=3600, show_spinner="Training forecast model...",
+               hash_funcs={pd.DatetimeIndex: lambda days: days.asi8.tobytes()})   # the festival dates
+def _predict(df, key, value, days=30, extra=None):
+    return forecast(daily_table(df, key, value), days, extra)
 
 
-def _on_date(df, key, value, series, when):
-    """Forecast for one series on one day, up to 90 days ahead."""
-    future, _ = _predict(df, key, value, 90)
+def _on_date(df, key, value, series, when, extra=None):
+    """(forecast, low, high) for one series on one day, up to 90 days ahead. low/high may be None."""
+    future, scores = _predict(df, key, value, 90, extra)
     day = pd.Timestamp(when)
     if series not in future or day not in future.index:
         return None
-    return float(future.at[day, series])
+    number = float(future.at[day, series])
+    if not scores:
+        return number, None, None
+    band = scores["range"][series]
+    return number, max(0.0, number + band["low"]), max(0.0, number + band["high"])
 
 
 def overview(sales, buys, costs, items):
@@ -118,14 +191,15 @@ def overview(sales, buys, costs, items):
         st.warning(f"{low} products are at or below minimum stock.")
 
 
-def sales_purchases(sales, buys):
+def sales_purchases(sales, buys, festivals=None):
     step = st.radio("Show by", ["Daily", "Weekly", "Monthly", "Yearly"], index=2, horizontal=True)
     rule = {"Daily": "D", "Weekly": "W", "Monthly": "MS", "Yearly": "YS"}[step]
     _lines(pd.DataFrame({
         "Sales": sales.set_index("sale_date").total_amount.resample(rule).sum(),
         "Purchases": buys.set_index("purchase_date").total_amount.resample(rule).sum()}).fillna(0), {"MS": "%b %Y", "YS": "%Y"}.get(rule, "%d %b %y"))
     st.subheader("Revenue forecast, next 30 days")
-    future, scores = _predict(sales.assign(series="Revenue"), "series", "total_amount")
+    future, scores = _predict(sales.assign(series="Revenue"), "series", "total_amount",
+                               extra={"festivals": festivals})
     if future.empty:
         st.info("Not enough sales history to forecast.")
     else:
@@ -141,16 +215,17 @@ def sales_purchases(sales, buys):
     _table(sales.groupby("product")[["quantity", "total_amount"]].sum().nlargest(10, "total_amount"))
 
 
-def inventory(sales, items):
+def inventory(sales, items, extra=None, on_order=None):
     sold = _recent(sales, "sale_date", 90).groupby("product_id").quantity.sum()
     view = items[["product_name", "stock_quantity", "minimum_stock"]].copy()
     daily = items.product_id.map(sold).fillna(0) / 90
     view["sold_90_days"] = daily * 90
     view["days_of_stock"] = (view.stock_quantity / daily.where(daily > 0)).round()
-    future, _ = _predict(sales, "product_id", "quantity")
+    future, _ = _predict(sales, "product_id", "quantity", extra=extra)
     need = items.product_id.map(future.sum() if not future.empty else {}).fillna(0).astype(float)
     view["forecast_30_days"] = need.round()
-    view["reorder_qty"] = np.ceil(need + view.minimum_stock - view.stock_quantity).clip(lower=0)
+    view["on_order"] = items.product_id.map(on_order or {}).fillna(0).astype(float)
+    view["reorder_qty"] = np.ceil(need + view.minimum_stock - view.stock_quantity - view.on_order).clip(lower=0)
     # First forecast day on which total demand reaches current stock.
     out = []
     for pid, stock in zip(items.product_id, items.stock_quantity):
@@ -220,12 +295,12 @@ def profitability(sales, costs):
     _table(odd) if not odd.empty else st.caption("No expense is over twice its category's usual amount.")
 
 
-def history(company_id, sales):
+def history(company_id, sales, extra=None):
     st.subheader("Forecast model accuracy (last 28 days)")
     rows, per_product = [], None
     for name, df, key, value in (("Revenue", sales.assign(series="Revenue"), "series", "total_amount"),
                                  ("Product demand", sales, "product_id", "quantity")):
-        scores = _predict(df, key, value)[1]
+        scores = _predict(df, key, value, extra=extra if key == "product_id" else None)[1]
         if scores:
             rows.append({"Forecast": name, **{k: v for k, v in scores.items() if k not in ("range", "by_series")}})
             if key == "product_id":
@@ -262,9 +337,129 @@ def history(company_id, sales):
         _table(df.drop(columns=["prediction_id", "product_id"]))
 
 
-def business_analytics_page_content(company_id):
+# ---------- Smart advisor: restock plan, credit risk, idle stock ----------
 
-    st.write("Use AI and machine learning to understand sales, demand and inventory.")
+def best_supplier(company_id, product, suppliers):
+    """(supplier, price): the lowest of each supplier's latest price."""
+    latest = {}
+    for h in company_prices(company_id, product["product_id"]):      # newest first
+        latest.setdefault(h["company_name"], float(h["purchase_price"]))
+    choices = [(s, latest.get(s["company_name"], float(product["purchase_price"] or 0)))
+               for s in sellers(product, suppliers)]
+    return min(choices, key=lambda c: c[1]) if choices else (None, float(product["purchase_price"] or 0))
+
+
+def pending_orders(company_id):
+    """{product_id: quantity still to arrive} on orders that are waiting."""
+    pending = {}
+    for order in get_orders(company_id):
+        if order["status"] == "Waiting":
+            for item in get_order_items(company_id, order["order_id"]):
+                left = item["quantity"] - (item.get("received_quantity") or 0)     # part may have arrived
+                pending[item["product_id"]] = pending.get(item["product_id"], 0) + max(left, 0)
+    return pending
+
+
+def smart_advisor(company_id):
+    today = date.today()
+    products = active(get_products(company_id))
+    units = sold_recently(get_sale_lines(company_id), today)
+    bills = get_sale_bills(company_id)
+
+    score, parts = health_score(products, units, bills, get_sale_lines(company_id))
+    st.subheader(f"Business health score: {score}/100")
+    st.progress(score / 100)
+    for column, (name, value), full in zip(st.columns(4), parts.items(), (30, 30, 25, 15)):
+        column.metric(name, f"{value}/{full}")
+
+    # 1. restock plan that becomes order slips
+    st.markdown("### 📦 Smart restock plan")
+    cover = st.slider("Keep stock for how many days?", 7, 60, 14)
+    on_order = pending_orders(company_id)
+
+    suppliers = active(get_suppliers(company_id))
+    orders, table, cost = {}, [], 0
+    for n, row in enumerate(restock_plan(products, units, on_order, cover), start=1):
+        p = row["product"]
+        supplier, price = best_supplier(company_id, p, suppliers)
+        cost += price * row["need"]
+        table.append({"Sr No": n, "Product": label(p), "Stock": p["stock_quantity"],
+                      "Sold per day": round(row["daily"], 1),
+                      "Days left": "-" if row["days_left"] is None else str(int(row["days_left"])),
+                      "Order": row["need"], "Best supplier": supplier["company_name"] if supplier else "None",
+                      "Cost (₹)": round(price * row["need"], 2)})
+        if supplier:
+            orders.setdefault(supplier["supplier_id"], []).append(
+                {"product_id": p["product_id"], "product_name": label(p), "unit": p["unit"], "quantity": row["need"]})
+
+    if not table:
+        st.success("No restock needed. Waiting orders are already counted.")
+    else:
+        st.dataframe(table, hide_index=True)
+        st.write(f"**Estimated cost: ₹{cost:,.2f}**")
+        if can("Purchase", "New order") and st.button(f"⚡ Create {len(orders)} order slip(s)", type="primary"):
+            made = sum(bool(create_order(company_id, supplier_id, today, items))
+                       for supplier_id, items in orders.items())
+            st.session_state["advisor_message"] = f"{made} order slip(s) created. See Purchase → Order History."
+            st.rerun()
+    message = st.session_state.pop("advisor_message", None)
+    if message:
+        st.success(message)
+
+    # 2. who owes money
+    st.markdown("### 💳 Credit risk")
+    risks = credit_risk(bills, today)
+    if not risks:
+        st.success("No customer payment is pending.")
+    shop = (get_company_details(company_id) or {}).get("company_name", "")
+    for n, r in enumerate(risks[:10]):
+        col1, col2 = st.columns([4, 1])
+        mark = {"High": "🔴", "Medium": "🟡", "Low": "🟢"}[r["level"]]
+        col1.write(f"{mark} **{r['name']}**: ₹{r['pending']:,.2f}, oldest bill {r['days']} day(s), {r['level']} risk")
+        text = f"Hello {r['name']}, a payment of Rs. {r['pending']:,.2f} is pending with {shop}. Thank you."
+        if r["phone"]:
+            col2.link_button("📲 Remind", f"https://wa.me/91{r['phone']}?text={quote(text)}")
+
+    # 3. money lying in stock
+    st.markdown("### 🧊 Money stuck in stock")
+    idle = sorted(((float(p["purchase_price"] or 0) * p["stock_quantity"], p) for p in products
+                   if p["stock_quantity"] > 0 and p["product_id"] not in units), key=lambda x: -x[0])
+    st.write(f"₹{sum(v for v, _ in idle):,.2f} is in {len(idle)} product(s) with no sale in 30 days.")
+    if idle:
+        st.dataframe([{"Sr No": n, "Product": label(p), "Stock": p["stock_quantity"], "Value (₹)": round(v, 2)}
+                      for n, (v, p) in enumerate(idle[:10], start=1)], hide_index=True)
+    st.caption("Based on the last 30 days of sales. These are estimates to support your decision.")
+
+
+def festival_rows(company_id):
+    return _fetch_all("SELECT festival_id, festival_date, name FROM festivals WHERE company_id=%s "
+                      "ORDER BY festival_date", (company_id,))
+
+
+def festival_editor(company_id):
+    """Extra festival dates for the forecasts, added by the owner."""
+    with st.expander("Festival calendar"):
+        st.caption(f"Built-in dates run to {FESTIVALS.max():%d-%m-%Y}. Add later and local festivals here.")
+        rows = festival_rows(company_id)
+        for row in rows:
+            st.write(f"{pd.Timestamp(row['festival_date']):%d-%m-%Y}: {row['name']}")
+        if st.session_state["user"]["role"] != "Admin":
+            return
+        day = st.date_input("Festival date", key="festival_date")
+        name = st.text_input("Festival name", key="festival_name").strip()
+        if st.button("Add festival", disabled=not name):
+            _execute_commit("INSERT IGNORE INTO festivals(company_id, festival_date, name, created_by) "
+                            "VALUES(%s,%s,%s,%s)", (company_id, day, name[:100], actor()))
+            st.rerun()
+        if rows:
+            labels = {r["festival_id"]: f"{r['festival_date']} {r['name']}" for r in rows}
+            chosen = st.selectbox("Remove a date", list(labels), format_func=labels.get)
+            if st.button("Remove festival"):
+                _execute_commit("DELETE FROM festivals WHERE company_id=%s AND festival_id=%s", (company_id, chosen))
+                st.rerun()
+
+
+def business_analytics_page_content(company_id):
 
     company = get_company_details(company_id)
     if not company:
@@ -276,42 +471,44 @@ def business_analytics_page_content(company_id):
         st.warning("No products available.")
         return
 
-    product_options = {}
-    for product in products:
-        product_id = product["product_id"]
-        product_name = product["product_name"]
-        product_options[product_name] = product_id
-
-    tabs = st.tabs(["Overview", "Sales & Purchase Analysis", "Inventory Analysis", "Customer Analysis",
-                    "Supplier Analysis", "Profitability & Financial Analysis",
-                    "AI Insights & Recommendations", "Prediction History"])
+    tabs = st.tabs(["Overview", "Sales & Purchases", "Inventory", "Customers", "Suppliers", "Profit",
+                    "Advisor", "Forecast", "Suggestions", "History"])
     sales, buys, costs, items = load_data(company_id, products)
+    names = dict(zip(items.product_id, items.product_name))     # IDs are the choices; names are labels
+    added = pd.DatetimeIndex([row["festival_date"] for row in festival_rows(company_id)])
+    on_order = pending_orders(company_id)
+    extra = load_extra(company_id, sales, items)
+    if extra:
+        extra["festivals"] = added
+    if pd.Timestamp.today() + pd.Timedelta(days=90) > FESTIVALS.union(added).max():
+        st.warning("The festival calendar is ending. Add the coming dates under Prediction History.")
     with tabs[0]:
         overview(sales, buys, costs, items)
     with tabs[1]:
-        sales_purchases(sales, buys)
+        sales_purchases(sales, buys, added)
     with tabs[2]:
-        inventory(sales, items)
+        inventory(sales, items, extra, on_order)
     with tabs[3]:
         customers(sales)
     with tabs[4]:
         suppliers(buys)
     with tabs[5]:
         profitability(sales, costs)
-    advisor = tab1 = tab2 = tab3 = tabs[6]
-
-    with advisor:
+    with tabs[6]:
         smart_advisor(company_id)
 
-    with tab1:
-        st.subheader("Product Demand Prediction")
-        st.write("Predict the expected quantity of a product for a future date.")
+    tab1, tab2 = tabs[7].columns(2, border=True)     # demand and revenue side by side
 
-        selected_product = st.selectbox(
+    with tab1:
+        st.subheader("Demand")
+
+        product_id = st.selectbox(
             "Select Product",
-            list(product_options.keys()),
+            list(names),
+            format_func=names.get,
             key="demand_product"
         )
+        selected_product = names[product_id]
 
         prediction_date = st.date_input(
             "Select Prediction Date",
@@ -321,36 +518,39 @@ def business_analytics_page_content(company_id):
             key="demand_date"
         )
 
-        product_id = product_options[selected_product]
-
-        if st.button("Predict Demand", key="predict_demand_button"):
+        if st.button("Predict Demand", key="predict_demand_button", type="primary", width="stretch"):
             try:
-                predicted_quantity = _on_date(sales, "product_id", "quantity", product_id, prediction_date)
+                result = _on_date(sales, "product_id", "quantity", product_id, prediction_date, extra)
 
-                if predicted_quantity is None:
+                if result is None:
                     st.warning(
                         "Not enough historical sales data for this product. "
                         "This product needs at least one sale before today."
                     )
                 else:
+                    predicted_quantity, low, high = result
                     st.success(f"Predicted Demand: {round(predicted_quantity)} units")
+                    if low is not None:
+                        st.caption(f"Likely range from past errors: {low:.0f} to {high:.0f} units (not guaranteed).")
                     save_demand_prediction(company_id, product_id, prediction_date, round(predicted_quantity))
                     st.info(
                         f"For {selected_product} on "
                         f"{prediction_date.strftime('%d-%m-%Y')}"
                     )
             except Exception as e:
-                st.error(f"Demand prediction failed: {e}")
+                log.exception("Demand prediction failed: %s", e)
+                st.error("The demand prediction could not be completed. Please try again.")
 
     with tab2:
-        st.subheader("Sales Revenue Forecast")
-        st.write("Predict the expected sales revenue for a product on a future date.")
+        st.subheader("Revenue")
 
-        selected_product = st.selectbox(
+        product_id = st.selectbox(
             "Select Product",
-            list(product_options.keys()),
+            list(names),
+            format_func=names.get,
             key="sales_product"
         )
+        selected_product = names[product_id]
 
         prediction_date = st.date_input(
             "Select Prediction Date",
@@ -360,22 +560,35 @@ def business_analytics_page_content(company_id):
             key="sales_date"
         )
 
-        product_id = product_options[selected_product]
-
         product = next(p for p in products if p["product_id"] == product_id)
+        offers = {"Standard price": product.get("selling_price"), "Retail price": product.get("retail_price"),
+                  "Direct customer price": product.get("direct_price")}
+        for row in _fetch_all("SELECT customer_name, price FROM customer_prices WHERE company_id=%s "
+                              "AND product_id=%s", (company_id, product_id)):
+            offers[f"Special price: {row['customer_name']}"] = row["price"]
+        offers = {name: float(value) for name, value in offers.items() if value}
+        price_type = st.selectbox("Price Type", list(offers) or ["Standard price"], key=f"price_type_{product_id}")
         selling_price = st.number_input(
             "Selling Price per Unit (₹)",
             min_value=0.0,
-            value=float(product.get("selling_price") or 0),
+            value=offers.get(price_type, 0.0),
             step=1.0,
-            key=f"sales_price_{product_id}"
+            key=f"sales_price_{product_id}_{price_type}"
         )
+        discount = st.number_input("Planned Discount (%)", min_value=0.0, max_value=90.0, value=0.0,
+                                   step=1.0, key="sales_discount")
 
-        if st.button("Forecast Sales", key="forecast_sales_button"):
+        if st.button("Forecast Sales", key="forecast_sales_button", type="primary", width="stretch"):
             try:
-                units = _on_date(sales, "product_id", "quantity", product_id, prediction_date)
+                # A changed standard price or a planned discount is passed to the demand model
+                plan_price = None
+                if extra and price_type == "Standard price" and extra["usual"].get(product_id):
+                    plan_price = selling_price / extra["usual"][product_id]
+                plan = {product_id: (plan_price, discount / 100 if discount else None)}
+                result = _on_date(sales, "product_id", "quantity", product_id, prediction_date,
+                                  {**extra, "plan": plan} if extra else None)
 
-                if units is None:
+                if result is None:
                     st.warning(
                         "Not enough historical sales data for this product. "
                         "This product needs at least one sale before today."
@@ -383,24 +596,32 @@ def business_analytics_page_content(company_id):
                 elif selling_price <= 0:
                     st.warning("Enter a selling price greater than zero.")
                 else:
-                    units = round(units)
-                    predicted_sales = round(units * selling_price, 2)
+                    number, low, high = result
+                    units = round(number)
+                    net_price = round(selling_price * (1 - discount / 100), 2)
+                    predicted_sales = round(units * net_price, 2)
                     st.success(f"Expected Revenue: ₹{predicted_sales:,.2f} "
-                               f"({units} units × ₹{selling_price:,.2f})")
+                               f"({units} units × ₹{net_price:,.2f})")
+                    if low is not None:
+                        st.caption(f"Likely range from past errors: ₹{round(low) * net_price:,.2f} to "
+                                   f"₹{round(high) * net_price:,.2f} (not guaranteed).")
                     save_sales_prediction(company_id, product_id, prediction_date, units,
-                                          selling_price, predicted_sales)
+                                          net_price, predicted_sales)
                     st.info(
                         f"For {selected_product} on "
                         f"{prediction_date.strftime('%d-%m-%Y')}"
                     )
 
             except Exception as e:
-                st.error(f"Sales forecasting failed: {e}")
+                log.exception("Sales forecast failed: %s", e)
+                st.error("The sales forecast could not be completed. Please try again.")
 
-    with tab3:
-        st.subheader("Business Recommendations")
-        future, _ = _predict(sales, "product_id", "quantity")
-        insights = business_insights(sales, items, future.sum() if not future.empty else pd.Series(dtype=float))
+    with tabs[8]:
+        future, _ = _predict(sales, "product_id", "quantity", extra=extra)
+        insights = business_insights(sales, items, future.sum() if not future.empty else pd.Series(dtype=float),
+                                     on_order)
+        st.caption("The restock quantities use the trained demand forecast. The other lists are fixed business "
+                   "rules (counting and thresholds), not machine learning.")
         for title, table in insights.items():
             st.markdown(f"**{title}**")
             if table.empty:
@@ -408,8 +629,9 @@ def business_analytics_page_content(company_id):
             else:
                 st.dataframe(table, hide_index=True)
 
-    with tabs[7]:
-        history(company_id, sales)
+    with tabs[9]:
+        history(company_id, sales, extra)
+        festival_editor(company_id)
 
 
 def business_analytics_page(company_id):
