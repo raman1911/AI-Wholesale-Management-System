@@ -149,7 +149,7 @@ TABLES = {
     "employee_logs": table("log_id", """company_id int NOT NULL; user_id int NOT NULL; changed_by varchar(100);
         details text; changed_at timestamp NULL DEFAULT CURRENT_TIMESTAMP""", mutable=False),
     "login_history": table("log_id", """company_id int NOT NULL; user_id int NOT NULL; username varchar(50);
-        event varchar(30) NOT NULL""", mutable=False),
+        event varchar(30) NOT NULL; session_id varchar(32); device varchar(200); ip varchar(45)""", mutable=False),
     "auth_codes": table("code_id", """company_id int NOT NULL; user_id int NOT NULL; purpose varchar(10) NOT NULL;
         code_hash char(64) NOT NULL; expires_at double NOT NULL; attempts int NOT NULL DEFAULT 0;
         used int NOT NULL DEFAULT 0""", mutable=False),
