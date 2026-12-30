@@ -11,7 +11,6 @@ from database.security_db import add_history
 from services import company_backup as cb
 from utils.dashboard_charts import header, kpi_cards
 
-FREQUENCIES = ["Off", "Daily", "Weekly"]
 log = logging.getLogger("backup")
 
 
@@ -35,7 +34,7 @@ def backup_page(company_id):
     kpi_cards([("Last backup", f"{datetime.fromtimestamp(files[0].stat().st_mtime):%d %b %H:%M}" if files else "Never"),
                ("Available backups", len(files)), ("Storage used", f"{size:.1f} MB")])
 
-    saved, schedule, restore = st.tabs(["Backups", "Schedule & retention", "Restore"])
+    saved, retention, restore = st.tabs(["Backups", "Retention", "Restore"])
     with saved:
         if not files:
             st.info("No backups yet.")
@@ -47,20 +46,15 @@ def backup_page(company_id):
             st.download_button("⬇️ Download backup", chosen.read_bytes(), chosen.name, "application/zip",
                                on_click="ignore")
             st.caption("The file holds business data and password hashes. Do not share it or put it on GitHub.")
-    with schedule:
-        now = cb.settings(company_id)
-        frequency = st.radio("Automatic backup", FREQUENCIES, index=FREQUENCIES.index(now["frequency"]),
-                             horizontal=True)
+    with retention:
         keep = st.number_input("Keep the newest backups (older ones are deleted)", min_value=1, max_value=100,
-                               value=int(now["keep_count"]))
-        st.caption("Automatic backups run while the app is running. A hosted app that goes to sleep or restarts "
-                   "can lose its files, so download copies.")
+                               value=int(cb.settings(company_id)["keep_count"]))
+        st.caption("A hosted app that goes to sleep or restarts can lose its files, so download copies.")
         if st.button("Save settings"):
-            if cb.save_settings(company_id, frequency, keep) is None:
+            if cb.save_settings(company_id, keep) is None:
                 st.error("Could not save the settings.")
             else:
                 cb.prune(company_id, keep)
-                cb.run_due()
                 st.success("Settings saved.")
     with restore:
         restore_box(company_id, user, files)

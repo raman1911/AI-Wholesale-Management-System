@@ -26,7 +26,6 @@ from dashboard.pages.login_history_page import login_history_page
 from dashboard.pages.notifications_page import notifications_page
 from dashboard.pages.backup_page import backup_page
 from dashboard.pages.hr_page import my_hr_page
-from services.company_backup import start_scheduler
 
 PAGES = {
     "🏠 Home": home_page,
@@ -49,9 +48,6 @@ PAGES = {
     "🕘 Login History": login_history_page,
     "🗓️ My Attendance": my_hr_page,
 }
-
-# one background thread for the whole app, however many people are logged in
-backup_schedule = st.cache_resource(show_spinner=False)(start_scheduler)
 
 def logout():
     user = st.session_state.get("user")
@@ -115,7 +111,6 @@ def sidebar_menu(options, user):
 
 
 def dashboard_page():
-    backup_schedule()
     try:
         fresh = get_user(st.session_state.user["user_id"])    
     except DatabaseError as error:     

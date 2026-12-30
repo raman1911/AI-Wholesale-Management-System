@@ -4,17 +4,14 @@ The whole-database backup (python manage.py backup) holds every company, so it i
 in the app. A company backup is a .zip that contains only that company's data.
 """
 import json
-import logging
 import re
-import threading
-import time
 import zipfile
-from datetime import datetime, timedelta
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 
 from database.backup import _connect, decode, encode
-from database.utils_db import _execute_commit, _fetch_all, _fetch_one
+from database.utils_db import _execute_commit, _fetch_one
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKUPS, FILES = ROOT / "backups", ROOT / "attachments"
@@ -25,7 +22,6 @@ LOGIN_FIELDS = ("username", "password", "session_version", "failed_logins", "loc
                 "email_verified", "is_active")
 MAX_BYTES = 500 * 1024 * 1024
 NAME = re.compile(r"company_backup_\d{8}_\d{6}(_\d+)?\.zip")
-log = logging.getLogger("backup")
 
 
 def folder(company_id):
@@ -176,52 +172,19 @@ def restore(company_id, data):
             target.write_bytes(content)
 
 
-# ---------- schedule and retention ----------
+# ---------- retention ----------
 
 def settings(company_id):
-    return _fetch_one("SELECT frequency, keep_count, last_run FROM backup_settings WHERE company_id=%s",
-                      (company_id,)) or {"frequency": "Off", "keep_count": 7, "last_run": None}
+    return _fetch_one("SELECT keep_count FROM backup_settings WHERE company_id=%s",
+                      (company_id,)) or {"keep_count": 7}
 
 
-def save_settings(company_id, frequency, keep):
-    return _execute_commit("""INSERT INTO backup_settings(company_id, frequency, keep_count) VALUES(%s,%s,%s)
-        ON DUPLICATE KEY UPDATE frequency=VALUES(frequency), keep_count=VALUES(keep_count)""",
-                           (company_id, frequency, keep))
+def save_settings(company_id, keep):
+    """How many backups to keep. Backups are only made when someone asks for one."""
+    return _execute_commit("""INSERT INTO backup_settings(company_id, frequency, keep_count) VALUES(%s,'Off',%s)
+        ON DUPLICATE KEY UPDATE frequency='Off', keep_count=VALUES(keep_count)""", (company_id, keep))
 
 
 def prune(company_id, keep):
     for old in list_backups(company_id)[max(int(keep), 1):]:
         old.unlink(missing_ok=True)
-
-
-def run_due():
-    """Makes every scheduled backup that is due. Returns how many were made."""
-    made, now = 0, datetime.now().replace(microsecond=0)
-    for row in _fetch_all("SELECT company_id, frequency, keep_count, last_run FROM backup_settings "
-                          "WHERE frequency IN ('Daily','Weekly')"):
-        gap = timedelta(days=1 if row["frequency"] == "Daily" else 7)
-        if row["last_run"] and now - row["last_run"] < gap:
-            continue
-        try:
-            create(row["company_id"])
-            _execute_commit("UPDATE backup_settings SET last_run=%s WHERE company_id=%s", (now, row["company_id"]))
-            prune(row["company_id"], row["keep_count"])
-            made += 1
-        except Exception:
-            log.exception("Scheduled backup failed")
-    return made
-
-
-def start_scheduler():
-    """Checks once an hour while the app is running."""
-    def loop():
-        while True:
-            try:
-                run_due()
-            except Exception:
-                log.exception("Backup schedule check failed")
-            time.sleep(3600)
-
-    thread = threading.Thread(target=loop, daemon=True, name="backup-schedule")
-    thread.start()
-    return thread
