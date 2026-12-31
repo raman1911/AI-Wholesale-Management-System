@@ -16,7 +16,7 @@ from services.sales_service import complete_sale, add_payments
 from utils.helpers import show_quantity
 from database.sales_db import get_sale_bills, get_sale_items, get_sale_payments
 from utils.documents import sales_invoice_pdf
-from utils.ui import split_payment
+from utils.ui import bill_payment
 from utils.documents import screen_rows
 from utils.rules import label as pack_label, active
 from utils.ui import return_entry, return_history
@@ -247,7 +247,7 @@ def new_sale(company_id):
             payable = round(total + due, 2)
             st.write(f"**To collect: ₹{payable:,.2f}** (money clears old bills first)")
 
-    parts, paid = split_payment(st, f"sale_{form}")
+    parts, paid = bill_payment(st, f"sale_{form}")
     st.write(f"Pending: ₹{max(payable - paid, 0):,.2f}")
 
     reason = st.text_input("Reason for the change *", max_chars=250, key=f"edit_why_{form}").strip() if editing else ""
@@ -364,7 +364,7 @@ def bill_popup(company_id, bill):
     if bill["left"] > 0 and not can("Sales", "Payments"):
         st.info("You do not have access to add payments.")
     elif bill["left"] > 0:
-        parts, amount = split_payment(st, f"receive_{number}_{bill['paid']}")
+        parts, amount = bill_payment(st, f"receive_{number}_{bill['paid']}")
         if st.button("Add Payment", key=f"receive_add_{number}"):
             if not 0 < amount <= bill["left"]:
                 st.warning(f"Enter an amount up to ₹{bill['left']:,.2f}.")

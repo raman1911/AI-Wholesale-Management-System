@@ -18,7 +18,7 @@ from utils.dashboard_charts import ledger
 from utils.dashboard_charts import attachments, statement_pdf
 from database.billing_db import entries, opening_balances
 from services.purchase_service import add_payments
-from utils.ui import split_payment
+from utils.ui import bill_payment
 import pandas as pd
 from utils.ui import setup_alert
 from datetime import date, timedelta
@@ -376,7 +376,7 @@ def insights(company_id, suppliers, rows, totals, bills):
 def opening_popup(company_id, row):
     st.write(f"**{row['company_name']}**")
     st.write(f"Opening balance ₹{row['total']:,.2f}  |  Paid ₹{row['paid']:,.2f}  |  To pay ₹{row['left']:,.2f}")
-    parts, amount = split_payment(st, f"opening_{row['supplier_id']}_{row['paid']}")
+    parts, amount = bill_payment(st, f"opening_{row['supplier_id']}_{row['paid']}")
     if st.button("Add Payment", type="primary", key=f"opening_add_{row['supplier_id']}"):
         if not 0 < amount <= row["left"]:
             st.warning(f"Enter an amount up to ₹{row['left']:,.2f}.")

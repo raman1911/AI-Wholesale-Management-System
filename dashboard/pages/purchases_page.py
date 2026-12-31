@@ -20,7 +20,7 @@ from database.purchases_db import get_bills, get_bill_items, get_payments, get_r
 from services.purchase_service import save_bill, add_payments
 from utils.helpers import show_quantity
 from utils.rules import sellers, label as pack_label, active
-from utils.ui import split_payment
+from utils.ui import bill_payment
 from utils.documents import rough_bill_pdf, rough_no
 from utils.documents import supplier_bill_pdf
 from utils.documents import screen_rows
@@ -135,8 +135,18 @@ def order_entry(company_id):
 
 
 def opening_bill(company_id):
-    st.caption("For stock you already had. Each supplier can have only one opening bill.")
-    done_ids = opening_suppliers(company_id)
+    st.caption("For your first order from a supplier. Each supplier can have only one opening bill. "
+               "Rates and payment are entered when the supplier's bill comes (Order Tracking > Received).")
+    last_id = st.session_state.get(f"last_opening_{company_id}")
+    if last_id:
+        order = next((o for o in get_orders(company_id) if o["order_id"] == last_id), None)
+        if order and order["status"] == "Waiting":
+            st.success(f"Order slip {rough_no(last_id)} for {order['company_name']} is ready.")
+            share_rough_bill(company_id, order, get_order_items(company_id, last_id), "new")
+            st.divider()
+
+    done_ids = set(opening_suppliers(company_id))
+    done_ids |= {o["supplier_id"] for o in get_orders(company_id) if o["is_opening"] and o["status"] == "Waiting"}
     suppliers = {s["company_name"]: s for s in active(get_suppliers(company_id)) if s["supplier_id"] not in done_ids}
     name = st.selectbox("Supplier company name", sorted(suppliers), index=None, key="open_supplier")
     if not name:
@@ -147,19 +157,21 @@ def opening_bill(company_id):
     products = active(get_products(company_id))
     choices = {f"{pack_label(p)} (#{p['product_id']})": p for p in products if sellers(p, [supplier])}
 
-    warehouse = warehouse_box(st, company_id, "Stock is kept in warehouse", f"{key}_warehouse")
     n = st.session_state.get("open_n", 0)
-    col1, col2, col3 = st.columns([3, 1, 1])
+    col1, col2 = st.columns([3, 1])
     picked = col1.selectbox("Item", list(choices), index=None, placeholder="Enter product name", key=f"oitem_{n}")
     quantity = col2.number_input("Quantity", min_value=0.0, step=1.0, format="%g", key=f"oqty_{n}")
-    price = col3.number_input("Price per unit (₹)", min_value=0.0, value=None, key=f"oprice_{n}")
     if st.button("➕ Add Item", key="open_add"):
-        if not picked or not quantity or price is None:
-            st.warning("Enter the product, quantity and price (0 if free).")
+        if not picked or not quantity:
+            st.warning("Enter the product name and quantity.")
         else:
-            product_id = choices[picked]["product_id"]
-            items[:] = [i for i in items if i["product_id"] != product_id]
-            items.append({"product_id": product_id, "name": picked, "quantity": show_quantity(quantity), "purchase_price": float(price)})
+            product = choices[picked]
+            same = next((i for i in items if i["product_id"] == product["product_id"]), None)
+            if same:
+                same["quantity"] = show_quantity(same["quantity"] + quantity)
+            else:
+                items.append({"product_id": product["product_id"], "product_name": pack_label(product),
+                              "unit": product.get("unit"), "quantity": show_quantity(quantity)})
             st.session_state["open_n"] = n + 1
             st.rerun()
     if not items:
@@ -168,41 +180,28 @@ def opening_bill(company_id):
     st.subheader("Opening Items")
     for number, item in enumerate(items):
         col1, col2, col3 = st.columns([4, 3, 1])
-        col1.write(f"{number + 1}. {item['name']}")
-        col2.write(f"{item['quantity']} × ₹{item['purchase_price']:,.2f}")
+        col1.write(f"{number + 1}. {item['product_name']}")
+        col2.write(f"{item['quantity']} {item['unit'] or ''}")
         if col3.button("❌", key=f"open_remove_{number}"):
             items.pop(number)
             st.rerun()
 
-    total = round(sum(round(i["quantity"] * i["purchase_price"], 2) for i in items), 2)
     col1, col2, col3 = st.columns(3)
-    rate_off = col1.number_input("Discount %", min_value=0.0, max_value=100.0, key=f"{key}_off")
-    rate = col2.selectbox("GST %", RATES, key=f"{key}_gst")
+    off = col1.number_input("Discount %", min_value=0.0, max_value=100.0, key=f"{key}_off")
+    percent = col2.selectbox("GST %", RATES, key=f"{key}_gst")
     delivery = col3.number_input("Delivery charges (₹)", min_value=0.0, key=f"{key}_delivery")
-    discount = round(total * rate_off / 100, 2)
-    gst = round((total - discount) * rate / 100, 2)
-    total = round(total - discount + gst + delivery, 2)
-    st.subheader(f"Bill total: ₹{total:,.2f}")
-    col1, col2 = st.columns(2)
-    bill_number = col1.text_input("Supplier bill number", key=f"{key}_bill").strip()
-    bill_date = col2.date_input("Bill date", date.today(), key=f"{key}_date")
-    parts, paid = split_payment(st, f"{key}_pay")
-    st.write(f"Left to pay: ₹{max(total - paid, 0):,.2f}")
+    show_estimate(items, products, (off, percent, delivery))
 
-    if st.button("Save opening bill", type="primary"):
-        if not bill_number:
-            st.warning("Enter the supplier bill number.")
-        elif paid > total:
-            st.warning("Paid amount is more than the bill total.")
-        else:
-            saved, message = save_bill(company_id, supplier["supplier_id"], bill_number, bill_date, items,
-                                       charges=(delivery, gst, discount), payments=parts, opening=True,
-                                       warehouse_id=warehouse)
-            if not saved:
-                st.error(message)
-                return
-            st.session_state.pop(f"{key}_{company_id}")
-            done("Opening bill saved. See it in Order Tracking and Bills & Payment.")
+    expected = st.date_input("Expected delivery date", None, min_value=date.today(), key=f"{key}_expected")
+    if st.button("✅ Done, make order slip", type="primary", key="open_save"):
+        order_id = create_order(company_id, supplier["supplier_id"], date.today(), items, expected,
+                                (off, percent, delivery), opening=True)
+        if not order_id:
+            st.error("Could not save the order slip.")
+            return
+        st.session_state.pop(f"{key}_{company_id}")
+        st.session_state[f"last_opening_{company_id}"] = order_id
+        st.rerun()
 
 
 # ---------- make a order slip ----------
@@ -324,7 +323,7 @@ def order_tracking(company_id):
     orders = get_orders(company_id)
     opened = {(r["supplier_id"], r["bill_number"]) for r in _fetch_all(
         "SELECT supplier_id, bill_number FROM opening_bills WHERE company_id=%s", (company_id,))}
-    rows = [{"no": rough_no(o["order_id"]), "kind": "Order slip", "status": o["status"], "name": o["company_name"],
+    rows = [{"no": rough_no(o["order_id"]), "kind": "Opening bill" if o["is_opening"] else "Order slip", "status": o["status"], "name": o["company_name"],
              "date": o["order_date"], "bill": o["bill_number"], "order": o} for o in orders]
     rows += [{"no": "Opening", "kind": "Opening bill", "status": "Received", "name": b["company_name"],
               "date": b["bill_date"], "bill": b["bill_number"], "opening": b}
@@ -474,7 +473,7 @@ def order_popup(company_id, order):
     bill_number = col1.text_input("Supplier bill number", key=f"bill_{key}").strip()
     bill_date = col2.date_input("Bill date", date.today(), key=f"date_{key}")
 
-    parts, paid = split_payment(st, f"recv_{key}")
+    parts, paid = bill_payment(st, f"recv_{key}")
     st.write(f"Left to pay: ₹{max(total - paid, 0):,.2f}")
 
     approved = is_approved(company_id, key)
@@ -500,7 +499,7 @@ def order_popup(company_id, order):
         else:
             saved, message = save_bill(company_id, order["supplier_id"], bill_number, bill_date, received,
                                        charges=(delivery, gst, discount), payments=parts, order_id=key,
-                                       warehouse_id=warehouse)
+                                       opening=bool(order.get("is_opening")), warehouse_id=warehouse)
             if saved:
                 done("Order received. Supplier bill saved in Bills & Payment.")
             else:
@@ -577,7 +576,7 @@ def bill_popup(company_id, bill):
         st.info("You do not have access to add payments.")
     elif bill["left"] > 0:
         key = f"{bill['supplier_id']}_{bill['bill_number']}_{bill['paid']}"
-        parts, amount = split_payment(st, f"pay_{key}")
+        parts, amount = bill_payment(st, f"pay_{key}")
         if st.button("Add Payment"):
             if not 0 < amount <= bill["left"]:
                 st.warning(f"Enter an amount up to ₹{bill['left']:,.2f}.")

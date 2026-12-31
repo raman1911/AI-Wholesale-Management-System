@@ -117,14 +117,15 @@ def get_stock_movements(company_id, start, end):
 # ========== purchase_orders_db ==========
 # Rough bills: what we ask a supplier for, before the goods arrive.
 
-def create_order(company_id, supplier_id, order_date, items, expected=None, terms=(0, 0, 0)):
+def create_order(company_id, supplier_id, order_date, items, expected=None, terms=(0, 0, 0), opening=False):
     """Save a rough bill. terms is (discount %, GST %, delivery charges).
     Returns its number, or None if it could not be saved."""
     try:
         with transaction() as cursor:
             cursor.execute("""INSERT INTO purchase_orders(company_id, supplier_id, order_date, expected_date,
-                              discount_percent, gst_percent, delivery, created_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
-                           (company_id, supplier_id, order_date, expected, *terms, actor()))
+                              discount_percent, gst_percent, delivery, created_by, is_opening)
+                              VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                           (company_id, supplier_id, order_date, expected, *terms, actor(), int(opening)))
             order_id = cursor.lastrowid
             for item in items:
                 cursor.execute("""INSERT INTO purchase_order_items(company_id, order_id, product_id, product_name,
@@ -138,7 +139,7 @@ def create_order(company_id, supplier_id, order_date, items, expected=None, term
 
 def get_orders(company_id):
     query = """SELECT o.order_id, o.supplier_id, o.order_date, o.status, o.bill_number, o.expected_date,
-                      o.discount_percent, o.gst_percent, o.delivery, d.company_name, d.phone
+                      o.discount_percent, o.gst_percent, o.delivery, o.is_opening, d.company_name, d.phone
                FROM purchase_orders o JOIN suppliers d ON d.supplier_id = o.supplier_id
                WHERE o.company_id=%s ORDER BY o.order_id DESC"""
     return _fetch_all(query, (company_id,))
