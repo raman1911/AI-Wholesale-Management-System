@@ -92,25 +92,12 @@ def choose_product(product_id, products, suppliers, cart):
     st.info(f"Ordering {pack_label(product)}. Available from: {names}")
 
 
-def estimate(items, products):
-    """Expected amount using typed rates, else Product list prices. Also counts items with no price."""
+def show_estimate(items, products):
+    """Expected amount from typed rates, else Product list prices."""
     prices = {p["product_id"]: float(p["purchase_price"] or 0) for p in products}
-    price = lambda i: prices.get(i["product_id"], 0) if i.get("rate") is None else i["rate"]
-    total = sum(item["quantity"] * price(item) for item in items)
-    missing = sum(1 for item in items if item.get("rate") is None and not prices.get(item["product_id"]))
-    return round(total, 2), missing
-
-
-def show_estimate(items, products, terms=(0, 0, 0)):
-    total, missing = estimate(items, products)
-    off, percent, delivery = terms
-    discount = round(total * off / 100, 2)
-    gst = round((total - discount) * percent / 100, 2)
-    st.subheader(f"Expected bill amount: ₹{total - discount + gst + delivery:,.2f}")
-    st.caption(f"Items ₹{total:,.2f}  |  Discount ₹{discount:,.2f}  |  GST ₹{gst:,.2f}  |  Delivery ₹{delivery:,.2f}")
-    st.caption("Only for you, not printed on the order slip. The final rates come from the supplier's bill.")
-    if missing:
-        st.caption(f"{missing} item(s) have no purchase price, so they are not counted.")
+    total = sum(i["quantity"] * (prices.get(i["product_id"], 0) if i.get("rate") is None else i["rate"])
+                for i in items)
+    st.subheader(f"Expected bill amount: ₹{total:,.2f}")
 
 
 def share_rough_bill(company_id, order, items, place):
@@ -135,8 +122,6 @@ def order_entry(company_id):
 
 
 def opening_bill(company_id):
-    st.caption("For your first order from a supplier. Each supplier can have only one opening bill. "
-               "Rates and payment are entered when the supplier's bill comes (Order Tracking > Received).")
     last_id = st.session_state.get(f"last_opening_{company_id}")
     if last_id:
         order = next((o for o in get_orders(company_id) if o["order_id"] == last_id), None)
@@ -186,16 +171,12 @@ def opening_bill(company_id):
             items.pop(number)
             st.rerun()
 
-    col1, col2, col3 = st.columns(3)
-    off = col1.number_input("Discount %", min_value=0.0, max_value=100.0, key=f"{key}_off")
-    percent = col2.selectbox("GST %", RATES, key=f"{key}_gst")
-    delivery = col3.number_input("Delivery charges (₹)", min_value=0.0, key=f"{key}_delivery")
-    show_estimate(items, products, (off, percent, delivery))
+    show_estimate(items, products)
 
     expected = st.date_input("Expected delivery date", None, min_value=date.today(), key=f"{key}_expected")
     if st.button("✅ Done, make order slip", type="primary", key="open_save"):
         order_id = create_order(company_id, supplier["supplier_id"], date.today(), items, expected,
-                                (off, percent, delivery), opening=True)
+                                opening=True)
         if not order_id:
             st.error("Could not save the order slip.")
             return
@@ -297,19 +278,12 @@ def new_order(company_id):
             st.rerun()
 
     st.caption(f"No. of items: {len(items)}")
-    form = st.session_state.get("order_form", 0)
-    col1, col2, col3 = st.columns(3)
-    off = col1.number_input("Discount %", min_value=0.0, max_value=100.0, key=f"order_off_{form}")
-    percent = col2.selectbox("GST %", RATES, key=f"order_gst_{form}")
-    delivery = col3.number_input("Delivery charges (₹)", min_value=0.0, key=f"order_delivery_{form}")
-    show_estimate(items, products, (off, percent, delivery))
+    show_estimate(items, products)
 
     expected = st.date_input("Expected delivery date", None, min_value=date.today(), key="expected_date")
     if st.button("✅ Done, make order slip", type="primary"):
-        order_id = create_order(company_id, supplier["supplier_id"], date.today(), items, expected,
-                                (off, percent, delivery))
+        order_id = create_order(company_id, supplier["supplier_id"], date.today(), items, expected)
         if order_id:
-            st.session_state["order_form"] = form + 1
             st.session_state.pop(f"purchase_cart_{company_id}")
             st.session_state[f"last_order_{company_id}"] = order_id
             st.rerun()
