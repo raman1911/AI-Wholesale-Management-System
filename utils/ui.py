@@ -1,4 +1,5 @@
 """ui: access, notifications, keyboard, lists, records, inventory_ui, payments, returns, refunds, failure_box, setup_check in one file."""
+from utils.rules import by_label
 import io
 import json
 import pandas as pd
@@ -438,8 +439,8 @@ def return_entry(company_id, kind, bills, get_lines):
         if not picked:
             return
         party_id, number = bills[picked]
-        lines = {f"{x['product_name']} (billed {x['quantity']}) #{x['product_id']}": x
-                 for x in get_lines(party_id, number)}
+        lines = by_label(get_lines(party_id, number),
+                         lambda x: f"{x['product_name']} (billed {x['quantity']})")
         if not lines:
             st.info("This bill has no items to return.")
             return

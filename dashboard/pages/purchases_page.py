@@ -19,7 +19,7 @@ from database.purchases_db import (
 from database.purchases_db import get_bills, get_bill_items, get_payments, get_return_lines
 from services.purchase_service import save_bill, add_payments
 from utils.helpers import show_quantity
-from utils.rules import sellers, label as pack_label, active
+from utils.rules import sellers, label as pack_label, active, by_label
 from utils.ui import bill_payment
 from utils.documents import rough_bill_pdf, rough_no
 from utils.documents import supplier_bill_pdf
@@ -27,7 +27,7 @@ from utils.documents import screen_rows
 from utils.ui import refund_box
 from database.purchases_db import close_order
 from database.billing_db import opening_suppliers
-from utils.dashboard_charts import STYLE, attachments
+from utils.dashboard_charts import attachments, top_bar
 from database.purchases_db import get_slips, get_slip_items, returnable, create_slip, cancel_slip, receive_slip
 from database.billing_db import get_returns, return_factor
 from database.products_db import bill_serials
@@ -86,18 +86,40 @@ def choose_product(product_id, products, suppliers, cart):
     supplier = found[0]
     st.session_state["order_only"] = product_id
     st.session_state["order_supplier"] = supplier["company_name"]
-    st.session_state[f"item_{st.session_state.get('order_n', 0)}"] = f"{pack_label(product)} (#{product_id})"
+    st.session_state[f"item_{st.session_state.get('order_n', 0)}"] = next(
+        text for text, p in by_label(products).items() if p["product_id"] == product_id)
     st.session_state[f"order_qty_{st.session_state.get('order_n', 0)}"] = float(max((product["minimum_stock"] or 0) - (product["stock_quantity"] or 0), 1))
     names = ", ".join(d["company_name"] for d in found)
     st.info(f"Ordering {pack_label(product)}. Available from: {names}")
 
 
-def show_estimate(items, products):
-    """Expected amount from typed rates, else Product list prices."""
+def with_list_prices(items, products):
+    """Each item with its rate: the purchase price in the product list, or None if it has none."""
     prices = {p["product_id"]: float(p["purchase_price"] or 0) for p in products}
-    total = sum(i["quantity"] * (prices.get(i["product_id"], 0) if i.get("rate") is None else i["rate"])
-                for i in items)
+    return [{**i, "rate": prices.get(i["product_id"]) or None} for i in items]
+
+
+def show_items(items, products, key):
+    """The added items with their price and amount, then the expected bill."""
+    total, missing = 0, []
+    for number, item in enumerate(with_list_prices(items, products)):
+        col1, col2, col3, col4 = st.columns([4, 2, 3, 1])
+        col1.write(f"{number + 1}. {item['product_name']}")
+        col2.write(f"{item['quantity']} {item['unit'] or ''}")
+        if item["rate"] is None:
+            col3.write("No purchase price")
+            missing.append(item["product_name"])
+        else:
+            amount = round(float(item["quantity"]) * item["rate"], 2)
+            total += amount
+            col3.write(f"× ₹{item['rate']:,.2f} = ₹{amount:,.2f}")
+        if col4.button("❌", key=f"{key}_{number}"):
+            items.pop(number)
+            st.rerun()
+    st.caption(f"No. of items: {len(items)}")
     st.subheader(f"Expected bill amount: ₹{total:,.2f}")
+    if missing:
+        st.caption("Not counted, add a purchase price on the Products page: " + ", ".join(missing))
 
 
 def share_rough_bill(company_id, order, items, place):
@@ -140,7 +162,7 @@ def opening_bill(company_id):
     key = f"open_{supplier['supplier_id']}"
     items = st.session_state.setdefault(f"{key}_{company_id}", [])
     products = active(get_products(company_id))
-    choices = {f"{pack_label(p)} (#{p['product_id']})": p for p in products if sellers(p, [supplier])}
+    choices = {text: p for text, p in by_label(products).items() if sellers(p, [supplier])}
 
     n = st.session_state.get("open_n", 0)
     col1, col2 = st.columns([3, 1])
@@ -163,20 +185,12 @@ def opening_bill(company_id):
         return
 
     st.subheader("Opening Items")
-    for number, item in enumerate(items):
-        col1, col2, col3 = st.columns([4, 3, 1])
-        col1.write(f"{number + 1}. {item['product_name']}")
-        col2.write(f"{item['quantity']} {item['unit'] or ''}")
-        if col3.button("❌", key=f"open_remove_{number}"):
-            items.pop(number)
-            st.rerun()
-
-    show_estimate(items, products)
+    show_items(items, products, "open_remove")
 
     expected = st.date_input("Expected delivery date", None, min_value=date.today(), key=f"{key}_expected")
     if st.button("✅ Done, make order slip", type="primary", key="open_save"):
-        order_id = create_order(company_id, supplier["supplier_id"], date.today(), items, expected,
-                                opening=True)
+        order_id = create_order(company_id, supplier["supplier_id"], date.today(),
+                                with_list_prices(items, products), expected, opening=True)
         if not order_id:
             st.error("Could not save the order slip.")
             return
@@ -217,7 +231,8 @@ def new_order(company_id):
         suppliers = having
     by_name = {d["company_name"]: d for d in suppliers}
     picked_key = f"item_{st.session_state.get('order_n', 0)}"
-    chosen = next((p for p in products if f"{pack_label(p)} (#{p['product_id']})" == st.session_state.get(picked_key)), None)
+    named = by_label(products)
+    chosen = named.get(st.session_state.get(picked_key))
     if chosen and not items:
         by_name = {d["company_name"]: d for d in sellers(chosen, suppliers)}
         if not by_name:
@@ -239,7 +254,7 @@ def new_order(company_id):
     # 2. items of this supplier
     theirs = [p for p in products if not supplier
               or any(d["supplier_id"] == supplier["supplier_id"] for d in sellers(p, suppliers))]
-    choices = {f"{pack_label(p)} (#{p['product_id']})": p for p in theirs}
+    choices = {text: p for text, p in named.items() if p in theirs}
     n = st.session_state.get("order_n", 0)
     col1, col2 = st.columns([3, 1])
     label = col1.selectbox("Item", list(choices), index=None, placeholder="Enter product name",
@@ -269,20 +284,12 @@ def new_order(company_id):
 
     # 3. the list and the estimate
     st.subheader("Order Items")
-    for number, item in enumerate(items):
-        col1, col2, col3 = st.columns([4, 3, 1])
-        col1.write(f"{number + 1}. {item['product_name']}")
-        col2.write(f"{item['quantity']} {item['unit'] or ''}")
-        if col3.button("❌", key=f"remove_{number}"):
-            items.pop(number)
-            st.rerun()
-
-    st.caption(f"No. of items: {len(items)}")
-    show_estimate(items, products)
+    show_items(items, products, "remove")
 
     expected = st.date_input("Expected delivery date", None, min_value=date.today(), key="expected_date")
     if st.button("✅ Done, make order slip", type="primary"):
-        order_id = create_order(company_id, supplier["supplier_id"], date.today(), items, expected)
+        order_id = create_order(company_id, supplier["supplier_id"], date.today(),
+                                with_list_prices(items, products), expected)
         if order_id:
             st.session_state.pop(f"purchase_cart_{company_id}")
             st.session_state[f"last_order_{company_id}"] = order_id
@@ -386,8 +393,9 @@ def order_popup(company_id, order):
     st.caption("Enter the supplier's bill below. Put quantity 0 for items that did not come.")
 
     ordered = {i["product_id"] for i in items}
-    others = {f"{pack_label(p)} (#{p['product_id']})": p for p in active(products) if p["product_id"] not in ordered
-              and any(d["supplier_id"] == order["supplier_id"] for d in sellers(p, get_suppliers(company_id)))}
+    others = by_label([p for p in active(products) if p["product_id"] not in ordered
+                       and any(d["supplier_id"] == order["supplier_id"]
+                               for d in sellers(p, get_suppliers(company_id)))])
     extra = st.multiselect("Items in the bill that you did not order", list(others), key=f"extra_{key}")
 
     for name, value in order_totals(order, items):
@@ -627,9 +635,9 @@ def return_entry(company_id):
     supplier_id, number = bills[picked]
     cart_key = f"return_cart_{company_id}_{supplier_id}_{number}"
     items = st.session_state.setdefault(cart_key, [])
-    lines = {f"{x['product_name']} (can return {x['left']:g}) #{x['product_id']}": x
-             for x in returnable(company_id, supplier_id, number)
-             if x["left"] > 0 and x["product_id"] not in {i["product_id"] for i in items}}
+    lines = by_label([x for x in returnable(company_id, supplier_id, number)
+                      if x["left"] > 0 and x["product_id"] not in {i["product_id"] for i in items}],
+                     lambda x: f"{x['product_name']} (can return {x['left']:g})")
 
     n = st.session_state.get("return_n", 0)
     col1, col2, col3 = st.columns([3, 1, 2])
@@ -807,10 +815,5 @@ def credit_popup(company_id, record):
 
 
 def purchase_page(company_id):
-    st.html(STYLE)
-    with st.container(horizontal=True, vertical_alignment="center"):
-        st.title("Purchase", anchor=False, width="content")
-        if st.session_state["user"]["role"] == "Admin":
-            st.button("🔔", key="bell", help="Notifications", on_click=st.session_state.__setitem__,
-                      args=("menu", "🔔 Notifications"))
+    top_bar(company_id, "Purchase")      # title on the left, bell on the right
     purchase_page_content(company_id)

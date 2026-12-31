@@ -18,7 +18,7 @@ from database.sales_db import get_sale_bills, get_sale_items, get_sale_payments
 from utils.documents import sales_invoice_pdf
 from utils.ui import bill_payment
 from utils.documents import screen_rows
-from utils.rules import label as pack_label, active
+from utils.rules import label as pack_label, active, by_label
 from utils.ui import return_entry, return_history
 from database.purchases_db import get_return_lines
 from utils.dashboard_charts import header, top_bar
@@ -131,7 +131,7 @@ def new_sale(company_id):
 
     st.subheader("Add Items")
     warehouse = warehouse_box(st, company_id, "Sell from warehouse", f"swh_{form}")
-    choices = {f"{pack_label(p)} (#{p['product_id']})": p for p in products}
+    choices = by_label(products)
     n = st.session_state.get("sale_n", 0)
     col1, col2, col3, col4 = st.columns([3, 1, 1, 1])
     picked = col1.selectbox("Item", list(choices), index=None, placeholder="Enter product name", key=f"sitem_{n}")

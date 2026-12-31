@@ -262,7 +262,7 @@ def order_totals(order, items):
     gst = round((total - discount) * percent / 100, 2)
     delivery = float(order.get("delivery") or 0)
     rows = [("Items", total), ("Discount", -discount), (f"GST {percent:g}%", gst), ("Delivery charges", delivery)]
-    return [r for r in rows if r[1]] + [("Order total", round(total - discount + gst + delivery, 2))]
+    return [r for r in rows if r[1]] + [("Expected bill amount", round(total - discount + gst + delivery, 2))]
 
 
 def rough_bill_pdf(company, order, items):

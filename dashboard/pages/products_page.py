@@ -10,7 +10,7 @@ from database.products_db import save_product
 from database.products_db import record_prices, get_price_history
 from database.purchases_db import get_suppliers
 import json
-from utils.rules import sellers, size, label, size_problem, find_duplicate, identity, clean, active as only_active
+from utils.rules import sellers, size, label, size_problem, find_duplicate, identity, clean, product_name_choices, active as only_active
 from utils.ui import find_changes, save_history, show_history, status_form
 from datetime import date
 from database.products_db import company_prices
@@ -262,13 +262,8 @@ def product_form(company_id, p):
 
     st.markdown("#### Basic Information")
     c1, c2 = st.columns(2)
-    # every supplier product name once, without pack size
-    offered = {}
-    for d in suppliers:
-        for n in (d.get("product_names") or "").split(","):
-            if n.strip():
-                offered.setdefault(n.strip().casefold(), n.strip())
-    name = pick(c1, "Product Name *", "product_name", list(offered.values()), new=True)
+    # pick a name, or type your own; without pack size
+    name = pick(c1, "Product Name *", "product_name", product_name_choices(suppliers, products), new=True)
     numbers = [x["product_id"] for x in products] + [
         int(c[3:]) for c in (x.get("product_code") or "" for x in products) if c[:3] == "PRD" and c[3:].isdecimal()]
     code = code_of(p) if p else f"PRD{max(numbers, default=0) + 1:04d}"

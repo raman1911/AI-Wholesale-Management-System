@@ -39,6 +39,33 @@ def label(product):
     return f"{product['product_name']} ({pack})" if pack else product["product_name"]
 
 
+def by_label(rows, text=label):
+    """{shown text: row} for dropdowns, without IDs. Repeated texts get (2), (3)..."""
+    found = {}
+    for row in rows:
+        shown, n = text(row), 2
+        while shown in found:
+            shown, n = f"{text(row)} ({n})", n + 1
+        found[shown] = row
+    return found
+
+
+# Names always offered in Add Product. Edit this list to suit your shop.
+PRODUCT_NAMES = ["Atta", "Biscuit", "Cooking Oil", "Detergent", "Noodles", "Parle-G Biscuit",
+                 "Rice", "Salt", "Soap", "Sugar", "Tea"]
+
+
+def product_name_choices(suppliers, products):
+    """Suppliers' names first, then saved products, then the list above. No repeats."""
+    names = [n for s in suppliers for n in (s.get("product_names") or "").split(",")]
+    names += [p["product_name"] for p in products] + PRODUCT_NAMES
+    found = {}
+    for name in names:
+        if name.strip():
+            found.setdefault(clean(name), name.strip())
+    return list(found.values())
+
+
 def sized_names(products):
     """{name: 'biscuit (6 kg, 60 kg)'} for lists that store only the product name."""
     found = {}
