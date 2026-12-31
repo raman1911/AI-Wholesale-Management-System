@@ -101,13 +101,10 @@ def save_bill(company_id, supplier_id, bill_number, day, items, charges=(0, 0, 0
                 billing_db.add_purchase_payment(cursor, company_id, supplier_id, bill_number, value, mode, day)
 
             if order_id is not None:
-                # the order stays open until every ordered quantity has arrived
-                cursor.execute("""SELECT COUNT(*) FROM purchase_order_items WHERE order_id=%s AND company_id=%s
-                                  AND COALESCE(received_quantity,0) < quantity""", (order_id, company_id))
-                status = "Waiting" if cursor.fetchone()[0] else "Received"
-                cursor.execute("""UPDATE purchase_orders SET status=%s, bill_number=%s, updated_by=%s
+                # one delivery closes the order; a received order can no longer be changed
+                cursor.execute("""UPDATE purchase_orders SET status='Received', bill_number=%s, updated_by=%s
                                   WHERE order_id=%s AND company_id=%s""",
-                               (status, bill_number, actor(), order_id, company_id))
+                               (bill_number, actor(), order_id, company_id))
     except (Refused, ValueError, DatabaseError) as error:
         return False, str(error)
     try:

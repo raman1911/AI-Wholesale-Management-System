@@ -5,6 +5,7 @@ from io import BytesIO
 
 import pandas as pd
 import streamlit as st
+from utils.ui import list_view, split_payment
 from utils.ui import list_controls
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -28,7 +29,7 @@ from database.finance_db import (
     YEARLY)
 from database.core_db import _fetch_all
 from utils.ui import can
-from utils.dashboard_charts import FILES, attachments, bar_chart, header, kpi_cards
+from utils.dashboard_charts import FILES, attachments, bar_chart, header, kpi_cards, top_bar
 from utils.documents import header as company_header
 from utils.ui import modes
 from utils.ui import find_changes, save_history, show_history
@@ -52,13 +53,11 @@ def expense_tab(company_id):
     add_due_salaries(company_id, get_employees(company_id))
     rows = get_expenses(company_id)
     live = [r for r in rows if not r["cancelled"]]
-    kpi_cards([(title, f"₹{sum(r[field] for r in live):,.2f}")
-               for title, field in (("Total expenses", "amount"), ("Paid", "paid"), ("Unpaid", "due"))])
-    if can(PAGE, "Add"):
-        with st.expander("➕ Add expense"):
-            new_expense(company_id)
-    all_tab, unpaid_tab, category_tab, summary_tab, history_tab = st.tabs(
-        ["All Expenses", "Unpaid", "Category Wise", "Monthly & Yearly", "History"])
+    overview, all_tab, unpaid_tab, category_tab, summary_tab, history_tab = st.tabs(
+        ["Overview", "All Expenses", "Unpaid", "Category Wise", "Monthly & Yearly", "History"])
+    with overview:
+        kpi_cards([(title, f"₹{sum(r[field] for r in live):,.2f}")
+                   for title, field in (("Total expenses", "amount"), ("Paid", "paid"), ("Unpaid", "due"))])
     with all_tab:
         shown = all_expenses(company_id, rows)
     with unpaid_tab:
@@ -170,8 +169,9 @@ def new_expense(company_id):
     note = st.text_input("Note", max_chars=300, key=f"enote_{n}").strip()
     choices = [NO_REPEAT, MONTHLY] if sub_type == "Salary" else list(REPEATS)     # salaries are monthly
     repeat = st.selectbox("Repeat", choices, format_func=REPEATS.get, key=f"erep_{n}_{sub_type == 'Salary'}")
-    paid = st.number_input("Paid now (₹), 0 if unpaid", min_value=0.0, key=f"epaid_{n}")
-    mode = st.selectbox("Payment mode", modes(), key=f"emode_{n}")
+    st.markdown("**Paid now by payment mode** (leave all at 0 if unpaid)")
+    parts, paid = split_payment(st, f"epay_{n}")
+    st.caption(f"Paid now: ₹{paid:,.2f} · Due: ₹{max(amount - paid, 0):,.2f}")
     receipts = st.file_uploader("Receipts / attachments", RECEIPT_TYPES, accept_multiple_files=True,
                                 key=f"efile_{n}")
     if sub_type == "Salary" and payee and any(
@@ -185,13 +185,13 @@ def new_expense(company_id):
             return
         expense_id = add_expense(company_id, {"category": category, "sub_type": sub_type, "payee": payee,
                                               "amount": amount, "expense_date": day, "note": note,
-                                              "recurring": repeat}, paid, mode, date.today())
+                                              "recurring": repeat}, paid_date=date.today(), parts=parts)
         if not expense_id:
             st.error("Could not save the expense.")
             return
         save_history(company_id, "expense", expense_id, [["Expense", "-", f"Added ₹{amount:,.2f}"]])
-        if paid:
-            save_history(company_id, "expense", expense_id, [["Payment", "-", f"₹{paid:,.2f} {mode}"]])
+        for mode, value in parts.items():
+            save_history(company_id, "expense", expense_id, [["Payment", "-", f"₹{value:,.2f} {mode}"]])
         message = "Expense saved."
         if receipts and not save_receipts(company_id, expense_id, receipts):
             message = "Expense saved, but a receipt could not be saved. Open the expense to add it again."
@@ -231,14 +231,9 @@ def all_expenses(company_id, rows):
     table = [{"No": r["expense_id"], "Date": str(r["expense_date"]), "Category": r["category"],
               "Paid to": r["payee"] or "-", "Amount": r["amount"], "Paid": r["paid"], "Due": r["due"],
               "Status": r["status"], "Repeats": REPEATS[r["recurring"]] if r["recurring"] else ""} for r in shown]
-    order, _, _ = list_controls(pd.DataFrame(table), "expenses", "expenses", "Expenses",
-                                make_pdf=lambda frame: expense_pdf(company_id, frame.to_dict("records")))
-    if order:
-        st.dataframe([table[i] for i in order], hide_index=True, use_container_width=True)
-    by_id = {r["expense_id"]: r for r in shown}
-    picked = st.selectbox("Open expense (No)", list(by_id), index=None)
-    if picked and st.button("View / edit / pay"):
-        expense_popup(company_id, by_id[picked])
+    list_view(table, "expenses", "expenses", "Expenses",
+              actions=lambda i: [("Open", lambda: expense_popup(company_id, shown[i]))],
+              make_pdf=lambda frame: expense_pdf(company_id, frame.to_dict("records")))
     return shown
 
 
@@ -282,9 +277,11 @@ def expense_popup(company_id, row):
         elif action == "Pay":
             amount = st.number_input("Amount (₹)", min_value=0.0, max_value=row["due"], value=row["due"])
             mode = st.selectbox("Mode", modes())
-            if st.button("Add payment") and pay_expense(company_id, key, amount, mode, date.today()):
-                save_history(company_id, "expense", key, [["Payment", "-", f"₹{amount:,.2f} {mode}"]])
-                done("Payment added.")
+            if st.button("Add payment", type="primary", disabled=amount <= 0):
+                if pay_expense(company_id, key, amount, mode, date.today()):
+                    save_history(company_id, "expense", key, [["Payment", "-", f"₹{amount:,.2f} {mode}"]])
+                    done("Payment added.")
+                st.error("Could not add the payment.")
         elif action == "Edit":
             new = edit_fields(row)
             if st.button("Save changes"):
@@ -353,9 +350,15 @@ def edit_fields(row):
             "recurring": repeat}
 
 
+@st.dialog("Add expense", width="large")
+def expense_add_popup(company_id):
+    new_expense(company_id)
+
+
 def expenses_page(company_id):
     message = st.session_state.pop("capital_message", None)
     if message:
         st.toast(message, icon="✅")
-    header(company_id, "Expenses", "Business expenses, payments and categories.")
+    if top_bar(company_id, "Expenses", "➕ Add expense" if can(PAGE, "Add") else None):
+        expense_add_popup(company_id)
     expense_tab(company_id)

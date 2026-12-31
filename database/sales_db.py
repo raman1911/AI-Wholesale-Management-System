@@ -1,13 +1,13 @@
 """sales_db: sales_db, sale_bills_db, customers_db, demand_prediction_db, sales_prediction_db in one file."""
 import pandas as pd
-from database.core_db import _execute_commit, _fetch_all, _fetch_one, actor, transaction
+from database.core_db import _execute_commit, _fetch_all, _fetch_one, actor, transaction, product_label
 from database.billing_db import get_charges
 
 
 # ========== sales_db ==========
 
 def get_sales_orders(company_id, search=None):
-    query = """SELECT s.sale_id, s.product_id, s.bill_number, s.sale_date, s.quantity, s.selling_price, s.total_amount, s.customer_name, s.customer_phone, pr.product_name, s.created_at
+    query = f"""SELECT s.sale_id, s.product_id, s.bill_number, s.sale_date, s.quantity, s.selling_price, s.total_amount, s.customer_name, s.customer_phone, {product_label('pr')} AS product_name, s.created_at
     FROM sales s
     LEFT JOIN products pr
     ON s.product_id = pr.product_id
@@ -27,7 +27,7 @@ def get_sales_orders(company_id, search=None):
     return _fetch_all(query, params)
 
 def get_sales_data_for_ml(company_id):
-    query = """SELECT sales.sale_id, sales.product_id, sales.quantity, sales.selling_price, sales.total_amount, sales.sale_date, products.product_name FROM sales
+    query = f"""SELECT sales.sale_id, sales.product_id, sales.quantity, sales.selling_price, sales.total_amount, sales.sale_date, {product_label('products')} AS product_name FROM sales
     JOIN products
     ON sales.product_id = products.product_id
     WHERE sales.company_id = %s
@@ -66,7 +66,7 @@ def get_sale_bills(company_id):
 
 
 def get_sale_items(company_id, bill_number):
-    query = """SELECT s.product_id, pr.product_name, pr.unit, pr.unit_quantity, s.quantity, s.selling_price, s.total_amount,
+    query = """SELECT s.product_id, pr.product_name, pr.unit, pr.unit_quantity, pr.unit_measure, s.quantity, s.selling_price, s.total_amount,
                       s.hsn_code, s.gst_rate, s.taxable_amount, s.gst_amount, s.tax_inclusive,
                       (SELECT MAX(w.name) FROM warehouses w WHERE w.company_id=s.company_id
                        AND w.warehouse_id=s.warehouse_id) AS warehouse
@@ -75,7 +75,7 @@ def get_sale_items(company_id, bill_number):
     items = _fetch_all(query, (company_id, bill_number))
     for item in items:
         if item["unit_quantity"]:
-            item["product_name"] = f"{item['product_name']} ({float(item['unit_quantity']):g} {item['unit'] or ''})"
+            item["product_name"] = f"{item['product_name']} ({float(item['unit_quantity']):g} {item['unit_measure'] or item['unit'] or ''})"
             item["unit"] = ""
     for item in items:
         numbers = _fetch_all("""SELECT serial_no FROM product_serials WHERE company_id=%s AND sale_bill=%s
@@ -135,8 +135,8 @@ def save_customer(company_id, data, old=None):
 
 
 def customer_sales(company_id):
-    return _fetch_all("""SELECT s.customer_name, COALESCE(s.customer_phone, '') AS customer_phone, s.bill_number,
-                                s.sale_date, p.product_name, s.quantity, s.selling_price, s.total_amount
+    return _fetch_all(f"""SELECT s.customer_name, COALESCE(s.customer_phone, '') AS customer_phone, s.bill_number,
+                                s.sale_date, {product_label('p')} AS product_name, s.quantity, s.selling_price, s.total_amount
                          FROM sales s LEFT JOIN products p ON p.product_id=s.product_id
                          WHERE s.company_id=%s AND s.customer_name<>'' ORDER BY s.sale_date DESC""", (company_id,))
 
@@ -147,7 +147,7 @@ def sale_payment_rows(company_id):
 
 
 def sale_return_rows(company_id):
-    return _fetch_all("""SELECT r.return_date, r.bill_number, p.product_name, r.quantity, r.amount, r.reason
+    return _fetch_all(f"""SELECT r.return_date, r.bill_number, {product_label('p')} AS product_name, r.quantity, r.amount, r.reason
                          FROM returns r LEFT JOIN products p ON p.product_id=r.product_id
                          WHERE r.company_id=%s AND r.kind='sale' ORDER BY r.return_id DESC""", (company_id,))
 
@@ -161,7 +161,7 @@ def save_demand_prediction(company_id, product_id, forecast_date, predicted_quan
 
 
 def get_demand_predictions(company_id):
-    return _fetch_all("""SELECT dp.prediction_id, dp.product_id, p.product_name, dp.forecast_date,
+    return _fetch_all(f"""SELECT dp.prediction_id, dp.product_id, {product_label('p')} AS product_name, dp.forecast_date,
         dp.predicted_quantity, dp.created_at FROM demand_prediction_history dp
         JOIN products p ON dp.product_id=p.product_id AND p.company_id=dp.company_id
         WHERE dp.company_id=%s ORDER BY dp.prediction_id DESC""", (company_id,))
@@ -176,7 +176,7 @@ def save_sales_prediction(company_id, product_id, prediction_date, quantity, sel
 
 
 def get_sales_predictions(company_id):
-    return _fetch_all("""SELECT sp.prediction_id, sp.product_id, p.product_name, sp.prediction_date, sp.quantity,
+    return _fetch_all(f"""SELECT sp.prediction_id, sp.product_id, {product_label('p')} AS product_name, sp.prediction_date, sp.quantity,
         sp.selling_price, sp.predicted_sales, sp.created_at FROM sales_prediction_history sp
         JOIN products p ON sp.product_id=p.product_id AND p.company_id=sp.company_id
         WHERE sp.company_id=%s ORDER BY sp.prediction_id DESC""", (company_id,))

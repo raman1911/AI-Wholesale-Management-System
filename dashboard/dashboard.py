@@ -1,3 +1,6 @@
+import logging
+import time
+
 import streamlit as st
 from dashboard.settings import company_popup, login_popup, password_popup
 from database.users_db import get_user
@@ -20,7 +23,7 @@ from dashboard.settings import history_popup, deactivate_popup
 from dashboard.pages.customers_page import customers_page
 from dashboard.pages.cash_bank_page import cash_bank_page
 from dashboard.pages.warehouse_page import warehouse_page
-from dashboard.pages.category_unit_page import category_unit_page
+from dashboard.pages.product_setup_page import product_setup_page
 from dashboard.pages.gst_page import gst_page
 from dashboard.pages.login_history_page import login_history_page
 from dashboard.pages.notifications_page import notifications_page
@@ -41,7 +44,7 @@ PAGES = {
     "👤 Customers": customers_page,
     "🏦 Cash & Bank": cash_bank_page,
     "🏬 Warehouse": warehouse_page,
-    "🗂️ Categories & Units": category_unit_page,
+    "🗂️ Product Setup": product_setup_page,
     "🧾 GST & Tax": gst_page,
     "🔔 Notifications": notifications_page,
     "💾 Backup & Restore": backup_page,
@@ -52,8 +55,11 @@ PAGES = {
 def logout():
     user = st.session_state.get("user")
     if user:
-        add_history(user["company_id"], user["user_id"], user["username"], "Logout",
-                    user.get("session_id"))
+        try:
+            add_history(user["company_id"], user["user_id"], user["username"], "Logout",
+                        user.get("session_id"))
+        except DatabaseError:
+            logging.exception("Could not record the logout")
         st.session_state.clear()     
         st.session_state.logged_in = False
         st.session_state.user = None
@@ -61,7 +67,7 @@ def logout():
     
 MENU_GROUPS = [
     ("OVERVIEW", ["🏠 Home"]),
-    ("INVENTORY MANAGEMENT", ["📦 Products", "🏬 Warehouse", "🗂️ Categories & Units"]),
+    ("INVENTORY MANAGEMENT", ["📦 Products", "🏬 Warehouse", "🗂️ Product Setup"]),
     ("SALES & PURCHASES", ["💰 Sales", "🛒 Purchase"]),
     ("PARTY MANAGEMENT", ["👤 Customers", "🤝 Suppliers"]),
     ("FINANCE & ACCOUNTS", ["🏦 Cash & Bank", "💼 Capital & Expenses", "💸 Expenses", "🧾 GST & Tax"]),
@@ -89,7 +95,6 @@ def account_menu(user):
     if st.session_state.pop("open_password", False):
         password_popup(user)
 
-
 def sidebar_menu(options, user):
     current = st.session_state.get("menu") or (options[0] if options else None)
     st.session_state["menu"] = current
@@ -109,7 +114,6 @@ def sidebar_menu(options, user):
     account_menu(user)
     return current
 
-
 def dashboard_page():
     try:
         fresh = get_user(st.session_state.user["user_id"])    
@@ -122,7 +126,11 @@ def dashboard_page():
     st.session_state.user.update(fresh)
     user = st.session_state.user
     company_id = user["company_id"]
-    company = get_company_details(company_id) or {}
+    try:
+        company = get_company_details(company_id) or {}
+    except DatabaseError as error:
+        st.error(str(error))
+        st.stop()
 
     st.sidebar.title(company.get("company_name") or "Smart Wholesale Manager")
     st.sidebar.divider()
@@ -145,7 +153,26 @@ def dashboard_page():
     menu = sidebar_menu(options, user)
 
     if menu:
+        show_page(menu, company_id)
+
+def show_page(menu, company_id):
+    """Keeps the page in one slot, and clears that slot first when the page changes."""
+    slot = st.empty()
+    changed = st.session_state.get("shown_page") != menu
+    st.session_state["shown_page"] = menu
+    if changed:
+        with st.spinner("Opening page..."):
+            time.sleep(0.15)     # lets the browser drop the old page before the new one is sent
+    with slot.container():
         try:
             PAGES[menu](company_id)
         except DatabaseError as error:
-            st.error(str(error))
+            logging.exception("Database error on page %s", menu)
+            st.error(f"We could not load or save your data. {error}", icon="⚠️")
+            st.info("Check your internet connection, then try again.")
+            st.button("🔄 Try again", key="retry_page")
+        except Exception:
+            logging.exception("Unexpected error on page %s", menu)
+            st.error("Something went wrong on this page. Please try again.", icon="⚠️")
+            st.info("If it happens again, restart the app and note what you clicked.")
+            st.button("🔄 Try again", key="retry_page")

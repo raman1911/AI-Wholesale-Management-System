@@ -30,7 +30,8 @@ def active(rows):
 def size(product):
     """Pack size like '5 kg'."""
     quantity = float(product.get("unit_quantity") or 0)
-    return f"{quantity:g} {product.get('unit') or ''}".strip() if quantity else ""
+    measure = product.get("unit_measure") or product.get("unit") or ""      # a packet of 6 kg shows as 6 kg
+    return f"{quantity:g} {measure}".strip() if quantity else ""
 
 
 def label(product):
@@ -38,9 +39,25 @@ def label(product):
     return f"{product['product_name']} ({pack})" if pack else product["product_name"]
 
 
+def sized_names(products):
+    """{name: 'biscuit (6 kg, 60 kg)'} for lists that store only the product name."""
+    found = {}
+    for p in products:
+        entry = found.setdefault(clean(p["product_name"]), (p["product_name"], []))
+        if size(p) and size(p) not in entry[1]:
+            entry[1].append(size(p))
+    return {key: f"{name} ({', '.join(sizes)})" if sizes else name for key, (name, sizes) in found.items()}
+
+
+def with_sizes(names, products):
+    """A comma separated list of product names, each shown with its pack sizes."""
+    shown = sized_names(products)
+    return ", ".join(shown.get(clean(n), n.strip()) for n in (names or "").split(",") if n.strip())
+
+
 def base_size(product):
     """Pack size in the smallest unit, so 1 kg and 1000 g compare as equal."""
-    unit = (product.get("unit") or "").strip().lower()
+    unit = (product.get("unit_measure") or product.get("unit") or "").strip().lower()
     quantity = float(product.get("unit_quantity") or 0) * (1000 if unit in ("kg", "l") else 1)
     return quantity, {"kg": "g", "l": "ml"}.get(unit, unit)
 
@@ -49,13 +66,13 @@ def kind_of(product):
     """Everything except the pack size that tells one product from another."""
     specs = json.loads(product.get("specifications") or "{}")
     return (clean(product.get("product_name")), clean(product.get("brand")),
-            clean(product.get("package_type")), int(product.get("units_per_pack") or 0),
             tuple(sorted((clean(name), clean(str(value))) for name, value in specs.items())))
 
 
 def identity(product):
-    """Two products with the same identity are the same product."""
-    return kind_of(product), base_size(product)
+    """Products with the same name must differ in unit quantity (1 kg and 1000 g are the same)."""
+    quantity, unit = base_size(product)
+    return clean(product.get("product_name")), quantity, unit if quantity else ""
 
 
 def find_duplicate(products, new, skip_id=None):

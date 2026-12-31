@@ -1,5 +1,5 @@
 """reports_db: report_db, dashboard_db, notifications_db in one file."""
-from database.core_db import _execute_commit, _fetch_all, _fetch_one, actor
+from database.core_db import _execute_commit, _fetch_all, _fetch_one, actor, product_label
 from datetime import date, datetime, timedelta
 from utils.rules import suspicious
 from database.billing_db import entries
@@ -11,7 +11,7 @@ from database.users_db import full_history
 
 def get_sale_lines(company_id):
     return _fetch_all("""SELECT s.sale_date, s.product_id, s.quantity, s.total_amount, s.bill_number, p.product_name,
-                         p.category, COALESCE(s.cost_price, p.purchase_price) AS purchase_price, p.unit_quantity, p.unit
+                         p.category, COALESCE(s.cost_price, p.purchase_price) AS purchase_price, p.unit_quantity, p.unit, p.unit_measure
                          FROM sales s LEFT JOIN products p ON p.product_id = s.product_id
                          WHERE s.company_id=%s""", (company_id,))
 
@@ -100,7 +100,7 @@ def alerts(company_id, admin):
     today, week = date.today(), date.today() - timedelta(days=7)
     since = (company_id, week)
     out = []
-    for p in _fetch_all("""SELECT product_id, product_name, stock_quantity FROM products WHERE company_id=%s
+    for p in _fetch_all(f"""SELECT product_id, {product_label('products')} AS product_name, stock_quantity FROM products WHERE company_id=%s
                            AND is_active=1 AND (stock_quantity<=0 OR stock_quantity<=minimum_stock)""", c):
         empty = p["stock_quantity"] <= 0
         out.append(_alert(f"{'out' if empty else 'low'}:{p['product_id']}",

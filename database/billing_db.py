@@ -2,7 +2,7 @@
 import pandas as pd
 from datetime import date
 from utils.helpers import money, quantity as exact, show_quantity
-from database.core_db import DatabaseError, _fetch_all, actor, transaction
+from database.core_db import DatabaseError, _fetch_all, actor, transaction, product_label
 from database import products_db as stock_db
 
 
@@ -179,58 +179,61 @@ def return_factor(company_id, kind, party_id, bill_number, product_id=None):
 
 def add_return(company_id, kind, party_id, bill_number, product_id, quantity, price, reason, day, serials=()):
     """kind is 'purchase' (back to supplier) or 'sale' (back from customer)."""
-    count, price = exact(quantity), money(price)
-
     factor = return_factor(company_id, kind, party_id, bill_number, product_id)
+    return _run(lambda cursor: return_line(cursor, company_id, kind, party_id, bill_number, product_id,
+                                           quantity, price, factor, reason, day, serials))
 
-    def work(cursor):
-        # locking the product stops two returns being saved at once
-        cursor.execute("SELECT stock_quantity FROM products WHERE product_id=%s AND company_id=%s FOR UPDATE",
-                       (product_id, company_id))
-        stock = cursor.fetchone()
-        table, party = ("purchases", " AND supplier_id=%s") if kind == "purchase" else ("sales", "")
-        values = [company_id, bill_number, product_id] + ([party_id] if party else [])
-        cursor.execute(f"SELECT COALESCE(SUM(quantity),0) FROM {table} "
-                       f"WHERE company_id=%s AND bill_number=%s AND product_id=%s{party}", values)
-        billed = exact(cursor.fetchone()[0])
-        cursor.execute("""SELECT COALESCE(SUM(quantity),0) FROM returns WHERE company_id=%s AND kind=%s
-                          AND party_id=%s AND bill_number=%s AND product_id=%s""",
-                       (company_id, kind, party_id, bill_number, product_id))
-        left = billed - exact(cursor.fetchone()[0])
-        if stock is None or not 0 < count <= left:
-            raise ValueError(f"Only {show_quantity(left)} can be returned from this bill.")
-        if kind == "purchase" and count > stock[0]:
-            raise ValueError(f"Only {show_quantity(stock[0])} in stock.")
-        # stock goes back to, or leaves from, the warehouse used on the bill
-        cursor.execute(f"SELECT warehouse_id FROM {table} WHERE company_id=%s AND bill_number=%s "
-                       f"AND product_id=%s{party} LIMIT 1", values)
-        place = cursor.fetchone()[0]
-        if kind == "purchase":
-            cursor.execute("SELECT COUNT(*) FROM warehouses WHERE company_id=%s", (company_id,))
-            if cursor.fetchone()[0]:
-                here = stock_db.available_at(cursor, company_id, product_id, place)
-                if count > here:
-                    raise ValueError(f"Only {show_quantity(max(here, 0))} available in the warehouse it was "
-                                     "received in. Transfer stock back first.")
-        stock_db.return_serials(cursor, company_id, kind, party_id, product_id, bill_number, count, left,
-                                list(serials), reason)
-        if kind == "sale":
-            stock_db.restore_batches(cursor, company_id, product_id, bill_number, count)
-        else:
-            stock_db.return_batches(cursor, company_id, product_id, party_id, bill_number, count)
-        cursor.execute("""INSERT INTO returns(company_id, kind, party_id, bill_number, product_id, quantity,
-                          amount, reason, return_date, warehouse_id, created_by)
-                          VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                       (company_id, kind, party_id, bill_number, product_id, count,
-                        money(float(count * price) * factor), reason, day, place, actor()))
-        cursor.execute("UPDATE products SET stock_quantity=stock_quantity+%s WHERE product_id=%s AND company_id=%s",
-                       (count if kind == "sale" else -count, product_id, company_id))
-        stock_db.shift(cursor, company_id, product_id, place, count if kind == "sale" else -count)
-    return _run(work)
+
+def return_line(cursor, company_id, kind, party_id, bill_number, product_id, quantity, price, factor, reason, day,
+        serials=()):
+    """One returned item, inside the caller's transaction."""
+    count, price = exact(quantity), money(price)
+    # locking the product stops two returns being saved at once
+    cursor.execute("SELECT stock_quantity FROM products WHERE product_id=%s AND company_id=%s FOR UPDATE",
+                   (product_id, company_id))
+    stock = cursor.fetchone()
+    table, party = ("purchases", " AND supplier_id=%s") if kind == "purchase" else ("sales", "")
+    values = [company_id, bill_number, product_id] + ([party_id] if party else [])
+    cursor.execute(f"SELECT COALESCE(SUM(quantity),0) FROM {table} "
+                   f"WHERE company_id=%s AND bill_number=%s AND product_id=%s{party}", values)
+    billed = exact(cursor.fetchone()[0])
+    cursor.execute("""SELECT COALESCE(SUM(quantity),0) FROM returns WHERE company_id=%s AND kind=%s
+                      AND party_id=%s AND bill_number=%s AND product_id=%s""",
+                   (company_id, kind, party_id, bill_number, product_id))
+    left = billed - exact(cursor.fetchone()[0])
+    if stock is None or not 0 < count <= left:
+        raise ValueError(f"Only {show_quantity(left)} can be returned from this bill.")
+    if kind == "purchase" and count > stock[0]:
+        raise ValueError(f"Only {show_quantity(stock[0])} in stock.")
+    # stock goes back to, or leaves from, the warehouse used on the bill
+    cursor.execute(f"SELECT warehouse_id FROM {table} WHERE company_id=%s AND bill_number=%s "
+                   f"AND product_id=%s{party} LIMIT 1", values)
+    place = cursor.fetchone()[0]
+    if kind == "purchase":
+        cursor.execute("SELECT COUNT(*) FROM warehouses WHERE company_id=%s", (company_id,))
+        if cursor.fetchone()[0]:
+            here = stock_db.available_at(cursor, company_id, product_id, place)
+            if count > here:
+                raise ValueError(f"Only {show_quantity(max(here, 0))} available in the warehouse it was "
+                                 "received in. Transfer stock back first.")
+    stock_db.return_serials(cursor, company_id, kind, party_id, product_id, bill_number, count, left,
+                            list(serials), reason)
+    if kind == "sale":
+        stock_db.restore_batches(cursor, company_id, product_id, bill_number, count)
+    else:
+        stock_db.return_batches(cursor, company_id, product_id, party_id, bill_number, count)
+    cursor.execute("""INSERT INTO returns(company_id, kind, party_id, bill_number, product_id, quantity,
+                      amount, reason, return_date, warehouse_id, created_by)
+                      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                   (company_id, kind, party_id, bill_number, product_id, count,
+                    money(float(count * price) * factor), reason, day, place, actor()))
+    cursor.execute("UPDATE products SET stock_quantity=stock_quantity+%s WHERE product_id=%s AND company_id=%s",
+                   (count if kind == "sale" else -count, product_id, company_id))
+    stock_db.shift(cursor, company_id, product_id, place, count if kind == "sale" else -count)
 
 
 def get_returns(company_id, kind):
-    return _fetch_all("""SELECT r.*, p.product_name, s.company_name FROM returns r
+    return _fetch_all(f"""SELECT r.*, {product_label('p')} AS product_name, s.company_name FROM returns r
                          LEFT JOIN products p ON p.product_id=r.product_id
                          LEFT JOIN suppliers s ON s.supplier_id=r.party_id
                          WHERE r.company_id=%s AND r.kind=%s ORDER BY r.return_id DESC""", (company_id, kind))

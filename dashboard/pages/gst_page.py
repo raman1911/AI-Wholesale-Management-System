@@ -4,6 +4,8 @@ from datetime import date
 
 import pandas as pd
 import streamlit as st
+from utils.ui import list_view, list_controls
+from utils.ui import section
 
 from database import finance_db as gst_db
 from utils.dashboard_charts import header, kpi_cards, short_money
@@ -17,13 +19,11 @@ COLUMNS = ["Date", "Bill", "Party", "GSTIN", "HSN/SAC", "Qty", "Rate %", *MONEY_
 
 
 def show(frame, name):
-    """A table with its CSV export."""
+    """A table with search, filters and export buttons."""
     if frame.empty:
         st.info("Nothing to show for this period.")
         return
-    st.dataframe(frame, hide_index=True, width="stretch")
-    st.download_button("Download CSV", frame.to_csv(index=False).encode("utf-8-sig"),
-                       f"{name}.csv", "text/csv", key=f"csv_{name}")
+    list_view(frame, f"gst_{name}", f"gst_{name}", name.replace("_", " ").title())
 
 
 def totals(frame, by):
@@ -126,14 +126,14 @@ def gst_page(company_id):
                         for kind in ("sale", "purchase"))
     composition = company.get("gst_status") == "Composition"
     out, back = sales.GST.sum(), purchases.GST.sum()
-    kpi_cards([("Output tax", short_money(out)), ("Input tax", short_money(back)),
-               ("Output minus input", short_money(out - back))])
     if composition:
         st.warning("Composition dealers cannot collect GST from customers or claim input tax credit.")
 
-    tabs = st.tabs(["Summary", "Sales GST", "Purchase GST", "Invoice details", "HSN/SAC",
-                    "Calculator", "Company GST", "Checks"])
-    with tabs[0]:
+    view = section(["Overview", "Summary", "Sales GST", "Purchase GST", "Invoice details", "HSN/SAC", "Calculator", "Company GST", "Checks"], "gst")
+    if view == "Overview":
+        kpi_cards([("Output tax", short_money(out)), ("Input tax", short_money(back)),
+                   ("Output minus input", short_money(out - back))])
+    if view == "Summary":
         heads = ["CGST", "SGST", "IGST", "GST"]
         summary = pd.DataFrame({"Tax": heads, "Output": [sales[h].sum() for h in heads],
                                 "Input": [purchases[h].sum() for h in heads]})
@@ -145,8 +145,8 @@ def gst_page(company_id):
             kind = [("Taxable" if r > 0 else category[h] if category.get(h) not in (None, "Taxable")
                      else "Zero tax") for r, h in zip(sales["Rate %"], sales["HSN/SAC"])]
             show(totals(sales.assign(Category=kind), "Category"), "sales_by_category")
-    for tab, frame, name in ((tabs[1], sales, "sales"), (tabs[2], purchases, "purchase")):
-        with tab:
+    for title, frame, name in (("Sales GST", sales, "sales"), ("Purchase GST", purchases, "purchase")):
+        if view == title:
             st.subheader("Bill lines")
             show(frame, f"{name}_gst_register")
             if not frame.empty:
@@ -154,7 +154,7 @@ def gst_page(company_id):
                 show(totals(frame, "Rate %"), f"{name}_by_rate")
                 st.subheader("By HSN/SAC")
                 show(totals(frame, ["HSN/SAC", "Rate %"]), f"{name}_by_hsn")
-    with tabs[3]:
+    if view == "Invoice details":
         kind = st.radio("Bill type", ["Sale", "Purchase"], horizontal=True)
         frame = sales if kind == "Sale" else purchases
         if frame.empty:
@@ -167,13 +167,13 @@ def gst_page(company_id):
             show(lines, "gst_invoice")
             st.write(f"Taxable ₹{lines.Taxable.sum():,.2f}  |  GST ₹{lines.GST.sum():,.2f}  |  "
                      f"Total ₹{lines.Total.sum():,.2f} (delivery not included)")
-    with tabs[4]:
+    if view == "HSN/SAC":
         hsn_tab(company_id, codes, admin)
-    with tabs[5]:
+    if view == "Calculator":
         calculator_tab(company)
-    with tabs[6]:
+    if view == "Company GST":
         settings_tab(company_id, company, admin)
-    with tabs[7]:
+    if view == "Checks":
         checks_tab(company_id, company, codes)
     st.caption("An estimate from saved bills. Returns are not adjusted, and input tax credit set-off rules "
                "are not applied. Check with your accountant before filing.")

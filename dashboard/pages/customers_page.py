@@ -4,12 +4,12 @@ from datetime import date
 
 import pandas as pd
 import streamlit as st
-from utils.ui import list_controls
+from utils.ui import list_view, list_controls
 
 from database import sales_db as db
 from database.billing_db import entries
 from utils.ui import can
-from utils.dashboard_charts import attachments, header, kpi_cards, ledger, short_money
+from utils.dashboard_charts import attachments, kpi_cards, ledger, short_money, top_bar
 from utils.ui import bar, card, top
 from utils.helpers import email_ready, send_email
 from utils.ui import set_timed_success, show_timed_success
@@ -104,7 +104,9 @@ def table_or_note(frame, note):
 
 
 def customers_page(company_id):
-    header(company_id, "Customers", "Customer directory, balances and history.")
+    label = "➕ Add Customer" if can("Customers", "Add") else None
+    if top_bar(company_id, "Customers", label):
+        customer_popup(company_id, None)
     show_timed_success(st, "customer")
     db.import_from_sales(company_id)
     customers = db.get_customers(company_id)
@@ -117,58 +119,54 @@ def customers_page(company_id):
     totals = {i: m[2] for i, m in money.items()}
     owing = [c for c in customers if totals[c["customer_id"]]["due"] > 0]
     over = [c for c in owing if c["credit_limit"] and totals[c["customer_id"]]["due"] > float(c["credit_limit"])]
-    kpi_cards([("Customers", len(customers)),
-               ("Receivables", short_money(sum(totals[c["customer_id"]]["due"] for c in owing))),
-               ("Credit customers", len(owing)), ("Over credit limit", len(over))])
-
-    if can("Customers", "Add") and st.button("➕ Add Customer", type="primary"):
-        customer_popup(company_id, None)
     if not customers:
         st.info("No customer added yet.")
         return
 
-    by_type = {}
-    for c in customers:
-        kind = c["customer_type"] or "Direct customer"
-        by_type[kind] = by_type.get(kind, 0) + totals[c["customer_id"]]["sales"]
-    left, right = st.columns([2, 1])
-    bar(left.container(border=True), "Top outstanding balances (₹)",
-        top({f"{c['name']} {c['phone'][-4:]}": totals[c["customer_id"]]["due"] for c in owing}))
-    bar(right.container(border=True), "Sales by customer type (₹)", by_type)
+    overview, everyone, due = st.tabs(["Overview", "All Customers", "Reminders"])
+    with overview:
+        kpi_cards([("Customers", len(customers)),
+                   ("Receivables", short_money(sum(totals[c["customer_id"]]["due"] for c in owing))),
+                   ("Credit customers", len(owing)), ("Over credit limit", len(over))])
+        by_type = {}
+        for c in customers:
+            kind = c["customer_type"] or "Direct customer"
+            by_type[kind] = by_type.get(kind, 0) + totals[c["customer_id"]]["sales"]
+        left, right = st.columns([2, 1])
+        bar(left.container(border=True), "Top outstanding balances (₹)",
+            top({f"{c['name']} {c['phone'][-4:]}": totals[c["customer_id"]]["due"] for c in owing}))
+        bar(right.container(border=True), "Sales by customer type (₹)", by_type)
+    with everyone:
+        a, b, d = st.columns([3, 1, 1])
+        search = a.text_input("🔍 Search name, shop or mobile").strip().lower()
+        kind = b.selectbox("Type", ["All"] + TYPES)
+        status = d.selectbox("Status", ["All", "Active", "Inactive"])
+        shown = [c for c in customers
+                 if search in f"{c['name']} {c['shop_name'] or ''} {c['phone']}".lower()
+                 and kind in ("All", c["customer_type"])
+                 and status in ("All", "Active" if c["is_active"] else "Inactive")]
 
-    a, b, d = st.columns([3, 1, 1])
-    search = a.text_input("🔍 Search name, shop or mobile").strip().lower()
-    kind = b.selectbox("Type", ["All"] + TYPES)
-    status = d.selectbox("Status", ["All", "Active", "Inactive"])
-    shown = [c for c in customers
-             if search in f"{c['name']} {c['shop_name'] or ''} {c['phone']}".lower()
-             and kind in ("All", c["customer_type"])
-             and status in ("All", "Active" if c["is_active"] else "Inactive")]
-
-    listing, panel = st.columns([3, 1])
-    with listing:
-        order, _, token = list_controls(pd.DataFrame([{"Name": c["name"], "Shop": c["shop_name"] or "-", "Mobile": c["phone"],
-                               "Type": c["customer_type"] or "-", "Total sales": totals[c["customer_id"]]["sales"],
-                               "Outstanding": totals[c["customer_id"]]["due"],
-                               "Status": "Active" if c["is_active"] else "Inactive"} for c in shown]),
-                                        "customers", "customers", "Customers")
-        shown = [shown[i] for i in order]
-        event = st.dataframe([{"Name": c["name"], "Shop": c["shop_name"] or "-", "Mobile": c["phone"],
-                               "Type": c["customer_type"] or "-", "Total sales": totals[c["customer_id"]]["sales"],
-                               "Outstanding": totals[c["customer_id"]]["due"],
-                               "Status": "Active" if c["is_active"] else "Inactive"} for c in shown],
-                             hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
-                             key=f"customer_table_{token}")
-    picked = [i for i in event.selection.rows if i < len(shown)]
-    chosen = shown[picked[0]] if picked else None
-    with panel, card("Customer profile"):
+        if not shown:
+            st.info("No customers match your search or filters.")
+        listing, panel = st.columns([3, 1])
+        with listing:
+            list_view([{"Name": c["name"], "Shop": c["shop_name"] or "-", "Mobile": c["phone"],
+                        "Type": c["customer_type"] or "-", "Total sales": float(totals[c["customer_id"]]["sales"]),
+                        "Outstanding": float(totals[c["customer_id"]]["due"]),
+                        "Status": "Active" if c["is_active"] else "Inactive"} for c in shown],
+                      "customers", "customers", "Customers",
+                      actions=lambda i: [("View", lambda: st.session_state.update(
+                          customer_pick=shown[i]["customer_id"]))])
+        chosen = next((c for c in shown if c["customer_id"] == st.session_state.get("customer_pick")), None)
+        with panel, card("Customer profile"):
+            if chosen:
+                profile(company_id, chosen, totals[chosen["customer_id"]])
+            else:
+                st.caption("Click View on a customer.")
         if chosen:
-            profile(company_id, chosen, totals[chosen["customer_id"]])
-        else:
-            st.caption("Select a customer in the table.")
-    if chosen:
-        history(company_id, chosen, *money[chosen["customer_id"]][:2])
-    reminders(company_id, owing, money)
+            history(company_id, chosen, *money[chosen["customer_id"]][:2])
+    with due:
+        reminders(company_id, owing, money)
 
 
 def profile(company_id, c, total):
@@ -192,6 +190,7 @@ def profile(company_id, c, total):
 
 
 def history(company_id, c, sales, rows):
+    st.subheader(f"History of {c['name']}", anchor=False)
     bills = set(sales.bill_number)
     sold, paid, back, book = st.tabs(["Sales history", "Payment history", "Returns", "Ledger & statement"])
     with sold:

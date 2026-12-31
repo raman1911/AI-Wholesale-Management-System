@@ -1,4 +1,5 @@
 """ui: access, notifications, keyboard, lists, records, inventory_ui, payments, returns, refunds, failure_box, setup_check in one file."""
+import io
 import json
 import pandas as pd
 import re
@@ -25,7 +26,7 @@ from database.purchases_db import get_suppliers
 # Who can open which page and do what. The owner (Admin) can do everything.
 
 PAGE_ACTIONS = {
-    "Home": ["View"], "Warehouse": ["View", "Edit"], "Categories & Units": ["View", "Edit"],
+    "Home": ["View"], "Warehouse": ["View", "Edit"], "Product Setup": ["View", "Edit"],
     "Products": ["View", "Add", "Edit", "Delete"],
     "Suppliers": ["View", "Add", "Edit", "Delete"],
     "Purchase": ["View", "New order", "Receive goods", "Payments"],
@@ -39,7 +40,7 @@ PAGE_ACTIONS = {
 
 # used until the owner chooses access for an employee
 ROLE_DEFAULTS = {
-    "Manager": {p: PAGE_ACTIONS[p] for p in ("Home", "Warehouse", "Categories & Units", "Products", "Suppliers", "Reports", "Business Analytics")},
+    "Manager": {p: PAGE_ACTIONS[p] for p in ("Home", "Warehouse", "Product Setup", "Products", "Suppliers", "Reports", "Business Analytics")},
     "Sales Person": {"Home": ["View"], "Products": ["View"], "Sales": ["View", "New sale", "Payments"]},
     "Purchase Person": {"Home": ["View"], "Products": ["View"], "Suppliers": ["View"],
                         "Purchase": PAGE_ACTIONS["Purchase"]},
@@ -154,40 +155,98 @@ def list_controls(table, key, name, title, search=False, make_pdf=None):
     before them, and token changes with them (put it in the key of a selectable table).
     The export holds every matching row in the chosen order, not only this page.
     """
+    from dashboard.pages.warehouse_page import export_row     # here to avoid a circular import
     table = table.reset_index(drop=True)
-    term = ""
-    if search:
-        term = st.text_input("🔍 Search", key=f"{key}_find").strip().casefold()
+    left, right = st.columns([4, 1], vertical_alignment="bottom")
+    term = left.text_input("🔍 Search", key=f"{key}_find").strip().casefold()
+    with right.popover("Filters", width="stretch"):
+        column = st.selectbox("Sort by", [AS_SHOWN, *table.columns], key=f"{key}_sort")
+        order = st.selectbox("Order", ["Ascending", "Descending"], key=f"{key}_order", disabled=column == AS_SHOWN)
     if term:
         found = table.apply(lambda row: term in " ".join(str(v) for v in row if pd.notna(v)).casefold(), axis=1)
         table = table[found]
     if table.empty:
         st.info("Nothing found.")
         return [], 0, "empty"
+    if column != AS_SHOWN:
+        table = table.sort_values(column, ascending=order == "Ascending", key=_sort_key,
+                                  kind="stable", na_position="last")
+    if make_pdf:     # pages with their own PDF design keep it
+        download_row(table, name, title, key, make_pdf)
+    else:
+        export_row(table.to_dict("records"), key, title)
+    token = hash(tuple(table.astype(str).iloc[:, :3].itertuples(index=False, name=None)))
+    return list(table.index), 0, token
 
-    one, two, three, four = st.columns([3, 2, 2, 2])
-    column = one.selectbox("Sort by", [AS_SHOWN, *table.columns], key=f"{key}_sort")
-    order = two.selectbox("Order", ["Ascending", "Descending"], key=f"{key}_order", disabled=column == AS_SHOWN)
-    size = three.selectbox("Rows per page", PAGE_SIZES, key=f"{key}_size")
+
+PAGE_ROWS = 25
+
+
+def _cell(value):
+    if value is None or (pd.api.types.is_scalar(value) and pd.isna(value)):
+        return "-"
+    return f"{value:,.2f}" if isinstance(value, float) else str(value)
+
+
+def list_view(table, key, name, title, actions=None, make_pdf=None, select=False):
+    """The list layout used everywhere: search and filters, one row per record, then the export buttons.
+
+    table is a DataFrame or a list of dicts. actions(i) returns [(label, function), ...] for record i.
+    With select=True each row has a tick box and the ticked record numbers are returned.
+    """
+    from dashboard.pages.warehouse_page import export_row     # here to avoid a circular import
+    table = pd.DataFrame(table).reset_index(drop=True)
+    left, right = st.columns([4, 1], vertical_alignment="bottom")
+    term = left.text_input("🔍 Search", key=f"{key}_find").strip().casefold()
+    with right.popover("Filters", width="stretch"):
+        column = st.selectbox("Sort by", [AS_SHOWN, *table.columns], key=f"{key}_sort")
+        order = st.selectbox("Order", ["Ascending", "Descending"], key=f"{key}_order", disabled=column == AS_SHOWN)
+    if term:
+        table = table[table.apply(lambda r: term in " ".join(map(_cell, r)).casefold(), axis=1).astype(bool)]
+    if table.empty:
+        st.info("Nothing found.")
+        return []
     if column != AS_SHOWN:
         table = table.sort_values(column, ascending=order == "Ascending", key=_sort_key,
                                   kind="stable", na_position="last")
 
-    # go back to page 1 when the search, the sorting or the matching records change
-    state = (term, column, order, size, tuple(sorted(table.index)), tuple(table.iloc[:, 0].astype(str).sort_values()))
-    pages = (len(table) - 1) // size + 1
-    if st.session_state.get(f"{key}_state") != state:
-        st.session_state[f"{key}_state"] = state
-        st.session_state[f"{key}_page"] = 1
-    st.session_state[f"{key}_page"] = min(st.session_state.get(f"{key}_page", 1), pages)
-    page = four.number_input(f"Page (of {pages})", min_value=1, max_value=pages, step=1, key=f"{key}_page")
+    shown, pages = table, -(-len(table) // PAGE_ROWS)
+    if pages > 1:      # hundreds of rows with buttons would make the page slow
+        if st.session_state.get(f"{key}_page", 1) > pages:
+            st.session_state[f"{key}_page"] = pages
+        number = st.number_input(f"Page (of {pages})", 1, pages, key=f"{key}_page")
+        shown = table.iloc[(number - 1) * PAGE_ROWS:number * PAGE_ROWS]
 
-    start = (page - 1) * size
-    shown = table.iloc[start:start + size]
-    st.caption(f"Showing {start + 1}-{start + len(shown)} of {len(table)}")
-    download_row(table, name, title, key, make_pdf)
-    token = hash(tuple(shown.astype(str).iloc[:, :3].itertuples(index=False, name=None)))
-    return list(shown.index), start, token
+    headings = [str(c) for c in table.columns]
+    widths = [min(max(len(h), *(len(_cell(v)) for v in shown[c]), 8), 24) / 8
+              for h, c in zip(headings, shown.columns)]
+    most = max(len(actions(i)) for i in shown.index) if actions else 0
+    if most:
+        widths.append(1.2 * most)
+        headings.append("Action")
+    if select:
+        widths.insert(0, 0.4)
+        headings.insert(0, "")
+    for cell, label in zip(st.columns(widths), headings):
+        cell.markdown(f"**{label}**")
+
+    ticked = []
+    for i, row in zip(shown.index, shown.itertuples(index=False, name=None)):
+        cells = st.columns(widths, vertical_alignment="center")
+        if select and cells[0].checkbox(f"Select row {i + 1}", key=f"{key}_tick_{i}", label_visibility="collapsed"):
+            ticked.append(i)
+        for cell, value in zip(cells[int(select):], row):
+            cell.text(_cell(value))
+        if most:
+            for n, (slot, (label, run)) in enumerate(zip(cells[-1].columns(most), actions(i))):
+                if slot.button(label, key=f"{key}_act_{i}_{n}"):
+                    run()
+
+    if make_pdf:     # pages with their own PDF design keep it
+        download_row(table, name, title, key, make_pdf)
+    else:
+        export_row(table.to_dict("records"), key, title)
+    return ticked
 
 
 # ========== records ==========
@@ -272,6 +331,23 @@ def warehouse_box(column, company_id, label, key):
                             format_func=lambda i: names.get(i, "Each product's own warehouse"))
 
 
+@st.cache_data(max_entries=100, show_spinner=False)
+def _bar_image(labels, values, colours):
+    figure = Figure(figsize=(5, max(2.2, 0.42 * len(labels) + 0.6)), layout="constrained")
+    ax = figure.subplots()
+    sns.barplot(x=values, y=labels, hue=labels, legend=False, ax=ax, orient="h",
+                palette=colours if isinstance(colours, list) else [colours] * len(labels))
+    for container in ax.containers:
+        ax.bar_label(container, fmt="{:,.0f}", padding=3, fontsize=8, color=GREY)
+    sns.despine(ax=ax, left=True, bottom=True)
+    ax.set(xticks=[], xlabel="", ylabel="")
+    ax.tick_params(length=0, labelsize=8, colors=GREY)
+    ax.margins(x=0.15)
+    image = io.BytesIO()
+    figure.savefig(image, format="png", dpi=150, transparent=True)
+    return image.getvalue()
+
+
 def bar(box, title, data, colours=BLUE):
     """data is {label: number}. Draws a horizontal bar chart."""
     with box:
@@ -279,21 +355,7 @@ def bar(box, title, data, colours=BLUE):
         if not data or not any(data.values()):
             st.caption("No data yet.")
             return
-        labels = [str(k)[:22] for k in data]
-        values = [float(v) for v in data.values()]
-        figure = Figure(figsize=(5, max(2.2, 0.42 * len(labels) + 0.6)), layout="constrained")
-        ax = figure.subplots()
-        sns.barplot(x=values, y=labels, hue=labels, legend=False, ax=ax, orient="h",
-                    palette=colours if isinstance(colours, list) else [colours] * len(labels))
-        for container in ax.containers:
-            ax.bar_label(container, fmt="{:,.0f}", padding=3, fontsize=8, color=GREY)
-        sns.despine(ax=ax, left=True, bottom=True)
-        ax.set(xticks=[], xlabel="", ylabel="")
-        ax.tick_params(length=0, labelsize=8, colors=GREY)
-        ax.margins(x=0.15)
-        figure.patch.set_alpha(0)
-        ax.patch.set_alpha(0)
-        st.pyplot(figure)
+        st.image(_bar_image([str(k)[:22] for k in data], [float(v) for v in data.values()], colours))
 
 
 def top(data, count=8):
@@ -321,6 +383,20 @@ def split_payment(st, key):
             if amount:
                 parts[mode] = round(amount, 2)
     return parts, round(sum(parts.values()), 2)
+
+
+def bill_payment(st, key):
+    """One bill paid by one mode, or split over several. Returns ({mode: amount}, total)."""
+    if st.radio("Payment type", ["Single mode", "Multi mode"], horizontal=True, key=f"{key}__type") == "Multi mode":
+        parts, total = split_payment(st, key)
+        if parts:
+            split = " + ".join(f"{mode} ₹{amount:,.2f}" for mode, amount in parts.items())
+            st.write(f"**Paying ₹{total:,.2f}** = {split}")
+        return parts, total
+    left, right = st.columns(2)
+    mode = left.selectbox("Payment mode", modes(), key=f"{key}__mode")
+    amount = round(right.number_input("Amount (₹)", min_value=0.0, key=f"{key}__amount"), 2)
+    return ({mode: amount} if amount else {}), amount
 
 
 def manage_methods(company_id):
@@ -364,6 +440,9 @@ def return_entry(company_id, kind, bills, get_lines):
         party_id, number = bills[picked]
         lines = {f"{x['product_name']} (billed {x['quantity']}) #{x['product_id']}": x
                  for x in get_lines(party_id, number)}
+        if not lines:
+            st.info("This bill has no items to return.")
+            return
         line = lines[st.selectbox("Item", list(lines), key=f"ritem_{kind}_{number}")]
         price = float(line["price"])
         col1, col2 = st.columns(2)
@@ -401,9 +480,7 @@ def return_history(company_id, kind):
     col1, col2 = st.columns(2)
     col1.metric("Returns", len(table))
     col2.metric("Total value", f"₹{sum(r['Value (₹)'] for r in table):,.2f}")
-    order, _, _ = list_controls(pd.DataFrame(table), f"returns_{kind}", f"{kind}_returns", f"{kind.title()} returns")
-    if order:
-        st.dataframe([table[i] for i in order], hide_index=True, use_container_width=True)
+    list_view(table, f"returns_{kind}", f"{kind}_returns", f"{kind.title()} returns")
 
 
 # ========== refunds ==========
@@ -414,7 +491,7 @@ def refund_box(company_id, kind, supplier_id, bill):
     key = f"refund_{kind}_{supplier_id}_{bill['bill_number']}"
     amount = st.number_input("Refund amount", 0.0, credit, credit, key=f"{key}_amount")
     mode = st.selectbox("Refund mode", modes(), key=f"{key}_mode")
-    if st.button("Record refund", key=key):
+    if st.button("Record refund", key=key, disabled=amount <= 0):
         if refund(company_id, kind, supplier_id, bill["bill_number"], amount, mode, date.today()):
             st.session_state["sale_message" if kind == "sale" else "purchase_message"] = "Refund recorded."
             st.rerun()
@@ -437,8 +514,7 @@ def failure_box(company_id, kind, supplier_id, bill_number):
         if st.button("Mark as failed", disabled=not reason, key=f"fail_go_{key}"):
             saved, message = mark_failed(company_id, kind, chosen, reason, date.today())
             if saved:
-                st.session_state["sale_message"] = message
-                st.success(message)
+                st.session_state["sale_message" if kind == "sale" else "purchase_message"] = message
                 st.rerun()
             st.error(message)
 
@@ -459,4 +535,19 @@ def setup_alert(company_id):
         if missing:
             lines.append(f"**{title} to add:** {', '.join(sorted(missing))}")
     if lines:
-        st.warning("Add in this order: category, brand, unit and packaging, then product.\n\n" + "\n\n".join(lines))
+        st.warning("Add in this order: category, brand, unit, then product.\n\n" + "\n\n".join(lines))
+
+# ========== sections ==========
+# Only the chosen section of a page is loaded. st.tabs would run every one of them.
+
+def section(titles, key):
+    """Tab bar like the Suppliers page. Returns the open tab's title, so only that tab's content runs."""
+    tabs = st.tabs(titles, key=f"section_{key}", on_change="rerun")
+    return next((title for title, tab in zip(titles, tabs) if tab.open), titles[0])
+
+
+def keep(prefixes):
+    """Keeps what was typed in a section while another section is open."""
+    for name in list(st.session_state):
+        if str(name).startswith(prefixes):
+            st.session_state[name] = st.session_state[name]

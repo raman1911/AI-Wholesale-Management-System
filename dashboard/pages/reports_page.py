@@ -4,6 +4,8 @@ from io import StringIO
 
 import seaborn as sns
 import streamlit as st
+from utils.rules import label
+from utils.ui import section
 from matplotlib.figure import Figure
 
 from database.users_db import get_company_details
@@ -132,17 +134,17 @@ def reports_page_content(company_id):
     titles = ["Report", "Returns", "Saved Reports"]
     if user["role"] == "Admin":      # money and staff figures are for the owner only
         titles[1:1] = ["Profit & Loss", "Employees"]
-    tabs = dict(zip(titles, st.tabs(titles)))
-    tab1, tab2 = tabs["Report"], tabs["Saved Reports"]
-    with tabs["Returns"]:
+    view = section(["Overview", *titles], "reports")
+    if view == "Overview":
+        kpi_cards(summary_cards(company_id))
+    if view == "Returns":
         returns_report(company_id)
-    if "Profit & Loss" in tabs:
-        with tabs["Profit & Loss"]:
-            profit_report(company_id)
-        with tabs["Employees"]:
-            employee_report(company_id)
+    if view == "Profit & Loss":
+        profit_report(company_id)
+    if view == "Employees":
+        employee_report(company_id)
 
-    with tab1:
+    if view == "Report":
         col1, col2 = st.columns(2)
         kind = col1.radio("Report type", ["Daily", "Monthly", "Annual"], index=1, horizontal=True)
         day = col2.date_input("Any date inside the period", date.today())
@@ -181,7 +183,7 @@ def reports_page_content(company_id):
             donut(data["modes"], "Money received by mode")
         if data["low"]:
             st.markdown("##### Reorder list")
-            st.dataframe([{"Sr No": n, "Product": p["product_name"], "Stock": p["stock_quantity"],
+            st.dataframe([{"Sr No": n, "Product": label(p), "Stock": p["stock_quantity"],
                            "Minimum": p["minimum_stock"]} for n, p in enumerate(data["low"], start=1)],
                          hide_index=True)
 
@@ -211,7 +213,7 @@ def reports_page_content(company_id):
             else:
                 st.error("Could not save the report.")
 
-    with tab2:
+    if view == "Saved Reports":
         saved = list_reports(company_id)
         if not saved:
             st.info("No saved reports yet.")
@@ -231,5 +233,4 @@ def summary_cards(company_id):
 
 def reports_page(company_id):
     header(company_id, "Reports", "Date-filtered operational and financial reports.")
-    kpi_cards(summary_cards(company_id))
     reports_page_content(company_id)

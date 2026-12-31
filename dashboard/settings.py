@@ -1,36 +1,12 @@
-"""Company Settings, Login Settings and Change Password popups."""
 import json
 import streamlit as st
 import re
 from authentication.login import end_session
-from database.users_db import (
-    add_log,
-    check_password,
-    set_employee_status,
-    add_history,
-    get_history,
-    set_company_active,
-    company_value_taken,
-    get_my_account,
-    set_password,
-    update_company_fields,
-    update_user_fields,
-    user_login_email_taken,
-    get_company_details,
-    login_email_taken,
-    username_taken,
-    email_code,
-    end_other_sessions,
-    get_contact,
-    owner_id,
-    reset_password,
-    use_code)
+from database.users_db import ( add_log, check_password, set_employee_status, add_history, get_history, set_company_active, company_value_taken, get_my_account, set_password, update_company_fields, update_user_fields, user_login_email_taken, get_company_details, login_email_taken, username_taken, email_code, end_other_sessions, get_contact, owner_id, reset_password, use_code)
 from database.core_db import DatabaseError
 from utils.ui import can, card, set_timed_success
-from utils.helpers import email_ready, EMAIL, MOBILE, password_problem
+from utils.helpers import email_ready, EMAIL, MOBILE, password_problem, tax_id_problems
 
-
-# ========== account ==========
 @st.dialog("Login History", width="large")
 def history_popup(user):
     try:
@@ -41,9 +17,8 @@ def history_popup(user):
     if not rows:
         st.info("No login history yet.")
         return
-    st.dataframe([{"Date and time": str(r["created_at"]), "Username": r["username"], "Event": r["event"]}
+    st.dataframe([{"Date and time": f"{r['created_at']:%d %b %Y, %H:%M}" if hasattr(r["created_at"], "strftime") else str(r["created_at"]), "Username": r["username"], "Event": r["event"]}
                   for r in rows], hide_index=True, use_container_width=True)
-
 
 @st.dialog("Deactivate Account")
 def deactivate_popup(user):
@@ -81,18 +56,11 @@ def deactivate_popup(user):
             json.dumps([[event, "Active", f"Inactive: {reason}"]]))
     end_session("The company account is now deactivated." if owner else "Your account is now deactivated.")
 
-
-# ========== settings ==========
 PASSWORD_TRIES = 5
 
-# column name : label (same as the registration form)
-COMPANY_INFO = {"company_name": "Company / Business Name", "business_type": "Business Type",
-                "industry": "Industry", "gst_status": "GST Registration Status", "gst_number": "GSTIN",
-                "pan_number": "PAN Number", "email": "Business Email", "phone": "Business Phone"}
+COMPANY_INFO = {"company_name": "Company / Business Name", "business_type": "Business Type", "industry": "Industry", "gst_status": "GST Registration Status", "gst_number": "GSTIN", "pan_number": "PAN Number", "email": "Business Email", "phone": "Business Phone"}
 ADDRESS = {"address": "Address", "city": "City", "state": "State", "pincode": "PIN Code", "country": "Country"}
-ADMIN = {"owner_name": "Owner Full Name", "owner_mobile": "Mobile Number",
-         "designation": "Designation", "owner_email": "Personal Email"}
-
+ADMIN = {"owner_name": "Owner Full Name", "owner_mobile": "Mobile Number", "designation": "Designation", "owner_email": "Personal Email"}
 
 def fields(values, labels, editable, prefix):
     """Draws the boxes in two columns and returns only the editable values."""
@@ -105,19 +73,28 @@ def fields(values, labels, editable, prefix):
             data[name] = value
     return data
 
+ADD_ONCE = {"business_type": ("Business Type", 100), "industry": ("Industry", 50), "gst_status": ("GST Registration Status", 20), "gst_number": ("GSTIN", 15), "pan_number": ("PAN Number", 10), "owner_name": ("Owner Full Name", 100), "designation": ("Designation", 50)}
+
+def empty_fields(company, labels):
+    return tuple(name for name in labels if name in ADD_ONCE and not str(company.get(name) or "").strip())
+
+def added_problems(company, added):
+    errors = [f"{ADD_ONCE[n][0]} can have up to {ADD_ONCE[n][1]} characters."
+              for n, value in added.items() if len(value) > ADD_ONCE[n][1]]
+    if {"gst_status", "gst_number", "pan_number"} & set(added):
+        ids = {n: added.get(n) or company.get(n) or "" for n in ("gst_status", "gst_number", "pan_number")}
+        errors += tax_id_problems(ids["gst_status"], ids["gst_number"], ids["pan_number"])
+    return errors
 
 def show_errors(errors):
     for error in errors:
         st.error(error)
     return not errors
 
-
 def saved(message):
     set_timed_success(st, "settings", message)
 
-
 def password_ok(user_id, password):
-    """Checks a password. Too many wrong tries end the session, so it cannot be guessed here."""
     if check_password(user_id, password):
         st.session_state.pop("password_fails", None)
         return True
@@ -127,20 +104,15 @@ def password_ok(user_id, password):
         end_session("Too many wrong passwords. Please log in again.")
     return False
 
-
-# ---------- company settings ----------
-
 @st.dialog("Company Settings", width="large")
 def company_popup(user):
     if not can("Company Settings"):
         st.error("You are not allowed to change company settings.")
         return
-    st.caption("Manage business information and company configuration.")
     try:
         company_settings(user)
     except DatabaseError as error:
         st.error(str(error))
-
 
 def company_settings(user):
     company = get_company_details(user["company_id"]) or {}
@@ -148,14 +120,17 @@ def company_settings(user):
         st.error("Could not load the company details.")
         return
     owner = user["role"] == "Admin"
+    missing = empty_fields(company, {**COMPANY_INFO, **(ADMIN if owner else {})})
+    if missing:
+        st.info("Empty details can be added once. They are locked after you save them.")
     with card("🏢 Company information"):
-        data = fields(company, COMPANY_INFO, ("company_name", "email", "phone"), "company")
+        data = fields(company, COMPANY_INFO, ("company_name", "email", "phone", *missing), "company")
     with card("📍 Business address"):
         data.update(fields(company, ADDRESS, ADDRESS, "address"))
     admin = {}
     if owner:     # administrator details are the owner's personal information
         with card("👤 Administration"):
-            admin = fields(company, ADMIN, ("owner_mobile", "owner_email"), "admin")
+            admin = fields(company, ADMIN, ("owner_mobile", "owner_email", *missing), "admin")
     with card("🔒 Confirm changes"):
         secret = st.text_input("Owner password", type="password", key="company_secret",
                                help="Changes are saved only after the owner's password is confirmed.")
@@ -163,7 +138,18 @@ def company_settings(user):
     if not clicked:
         return
 
-    errors = []
+    changes = {**data, **admin}
+    for name in ("gst_number", "pan_number"):
+        if name in changes:
+            changes[name] = changes[name].upper()
+    added = {name: changes[name] for name in missing if changes.get(name)}
+    for name in missing:       # still empty: leave the column as it is
+        if not changes.get(name):
+            changes.pop(name, None)
+
+    errors = added_problems(company, added)
+    if added.get("gst_number") and company_value_taken(user["company_id"], "gst_number", added["gst_number"]):
+        errors.append("This GSTIN is already registered.")
     if not all(data[name] for name in ("company_name", "address", "city", "state")):
         errors.append("Company name, address, city and state are required.")
     if not re.fullmatch(EMAIL, data["email"]):
@@ -189,23 +175,18 @@ def company_settings(user):
         return
     if not password_ok(owner_id(user["company_id"]), secret):
         st.error("The owner password is not correct. Nothing was saved.")
-    elif update_company_fields(user["company_id"], {**data, **admin}):
+    elif update_company_fields(user["company_id"], changes):
         add_history(user["company_id"], user["user_id"], user["username"], "Company settings changed")
         saved("Company settings saved.")
     else:
         st.error("Could not save. Please try again.")
 
-
-# ---------- login settings ----------
-
 @st.dialog("Login Settings")
 def login_popup(user):
-    st.caption("Manage how you sign in.")
     try:
         login_settings(user)
     except DatabaseError as error:
         st.error(str(error))
-
 
 def login_settings(user):
     owner = user["role"] == "Admin"
@@ -216,15 +197,18 @@ def login_settings(user):
         return
     old_email = record.get("login_email") or ""
     with card("👤 Login details"):
-        username = st.text_input("Username", user["username"], max_chars=50, key="login_username").strip()
-        email = st.text_input("Email", old_email, max_chars=100, key="login_email").strip()
-        changed = username != user["username"] or email != old_email
-        secret = ""
-        if changed:
-            secret = st.text_input("Current password (to confirm this change)", type="password",
-                                   key="login_secret")
-        if st.button("Save changes", type="primary", width="stretch", disabled=not changed):
-            save_login(user, username, email, secret)
+        with st.form("login_details", border=False):
+            username = st.text_input("Username", user["username"], max_chars=50, key="login_username").strip()
+            email = st.text_input("Email", old_email, max_chars=100, key="login_email").strip()
+            secret = st.text_input("Current password (to confirm a change)", type="password", key="login_secret")
+            clicked = st.form_submit_button("Save changes", type="primary", width="stretch")
+        if clicked:
+            if username == user["username"] and email == old_email:
+                st.info("Nothing has changed.")
+            elif not secret:
+                st.error("Enter your current password to save the change.")
+            else:
+                save_login(user, username, email, secret, old_email)
     with card("🔒 Security"):
         if st.button("🔑 Change password", width="stretch"):
             # one popup cannot open inside another, so the dashboard opens it on the next run
@@ -236,8 +220,7 @@ def login_settings(user):
             add_history(user["company_id"], user["user_id"], user["username"], "Signed out other devices")
             st.success("Other devices have been signed out.")
 
-
-def save_login(user, username, email, secret):
+def save_login(user, username, email, secret, old_email):
     owner = user["role"] == "Admin"
     errors = []
     if username != user["username"]:
@@ -245,7 +228,9 @@ def save_login(user, username, email, secret):
             errors.append("Username needs 3 or more letters, digits or _, with no spaces.")
         elif username_taken(username, user["user_id"]):
             errors.append("This username is already taken. Please choose another.")
-    if not re.fullmatch(EMAIL, email):
+    if email == old_email:
+        pass
+    elif not re.fullmatch(EMAIL, email):
         errors.append("Enter a valid email address.")
     elif (company_value_taken(user["company_id"], "login_email", email)
           or user_login_email_taken(email, user["user_id"])) if owner else login_email_taken(email, user["user_id"]):
@@ -265,12 +250,8 @@ def save_login(user, username, email, secret):
     add_history(user["company_id"], user["user_id"], username, "Login details changed")
     saved("Login details saved.")
 
-
-# ---------- password ----------
-
 def show_view(view):
     st.session_state.pw_view = view
-
 
 @st.dialog("Change Password")
 def password_popup(user):
@@ -282,7 +263,6 @@ def password_popup(user):
     except DatabaseError as error:
         st.error(str(error))
 
-
 def change_form(user):
     old = st.text_input("Old password", type="password", key="pw_old")
     new = st.text_input("New password", type="password", key="pw_new",
@@ -292,7 +272,6 @@ def change_form(user):
         change_password(user, old, new, again)
     st.button("Forgot password?", type="tertiary", on_click=show_view, args=("forgot",))
 
-
 def new_password_problem(new, again):
     if not new or not again:
         return "Please enter the new password in both boxes."
@@ -301,7 +280,6 @@ def new_password_problem(new, again):
     if new != again:
         return "The new password and confirm password do not match. Please type them again."
     return None
-
 
 def change_password(user, old, new, again):
     if not old:
@@ -321,7 +299,6 @@ def change_password(user, old, new, again):
                     json.dumps([["Password", "-", "Changed"]]))
         add_history(user["company_id"], user["user_id"], user["username"], "Password changed")
         saved("Password changed.")
-
 
 def forgot_password(user):
     st.button("← Back", type="tertiary", on_click=show_view, args=("change",))

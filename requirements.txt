@@ -1,5 +1,5 @@
 # Web app
-streamlit>=1.50
+streamlit>=1.56
 streamlit-autorefresh
 
 # Database and login

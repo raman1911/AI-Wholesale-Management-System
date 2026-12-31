@@ -149,6 +149,19 @@ def add_receiving_tables(cursor):
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
 
 
+def add_return_slips(cursor):
+    """Supplier return slips. Stock changes only when a slip is received."""
+    cursor.execute("""CREATE TABLE IF NOT EXISTS purchase_return_slips(
+        slip_id INT AUTO_INCREMENT PRIMARY KEY, company_id INT NOT NULL, supplier_id INT NOT NULL,
+        bill_number VARCHAR(100) NOT NULL, slip_date DATE NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'Waiting',
+        credit_note VARCHAR(50), received_date DATE, created_by INT, updated_by INT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, INDEX (company_id, status))""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS purchase_return_items(
+        item_id INT AUTO_INCREMENT PRIMARY KEY, company_id INT NOT NULL, slip_id INT NOT NULL,
+        product_id INT NOT NULL, product_name VARCHAR(200) NOT NULL, quantity DECIMAL(14,3) NOT NULL,
+        received_quantity DECIMAL(14,3), reason VARCHAR(200), INDEX (company_id, slip_id))""")
+
+
 from .finance_db import create_tables
 
 def add_sale_cost(cursor):
@@ -171,7 +184,36 @@ def add_sale_cost(cursor):
     if updates:
         cursor.executemany("UPDATE sales SET cost_price=%s WHERE sale_id=%s", updates)
 
+def add_product_setup(cursor):
+    """Category codes, unit symbols and types, and the page's new permission name."""
+    create_missing(cursor)
+    cursor.execute("""UPDATE users SET permissions=REPLACE(permissions, 'Categories & Units', 'Product Setup')
+                      WHERE permissions IS NOT NULL""")
+    for name, symbol, kind in (("pieces", "pcs", "Count"), ("boxes", "box", "Count"), ("kg", "kg", "Weight"),
+                               ("grams", "g", "Weight"), ("litres", "L", "Volume"), ("metres", "m", "Length")):
+        cursor.execute("UPDATE units SET symbol=%s, unit_type=%s WHERE LOWER(name)=%s AND symbol IS NULL",
+                       (symbol, kind, name))
 
+
+def split_subcategories(cursor):
+    """Copies subcategories into their own table. The old rows stay in categories and are no longer read."""
+    create_missing(cursor)
+    # a subcategory whose main category is missing gets it back first
+    cursor.execute("""INSERT INTO categories(company_id, name, parent, is_active)
+                      SELECT DISTINCT s.company_id, s.parent, '', 1 FROM categories s
+                      WHERE s.parent<>'' AND NOT EXISTS (SELECT 1 FROM categories m
+                      WHERE m.company_id=s.company_id AND m.parent='' AND m.name=s.parent)""")
+    cursor.execute("""INSERT INTO subcategories(company_id, category_id, name, code, description, is_active,
+                                                created_at, created_by)
+                      SELECT s.company_id, m.category_id, s.name, s.code, s.description, s.is_active,
+                             s.created_at, s.created_by
+                      FROM categories s JOIN categories m
+                        ON m.company_id=s.company_id AND m.parent='' AND m.name=s.parent
+                      WHERE s.parent<>'' AND NOT EXISTS (SELECT 1 FROM subcategories x
+                        WHERE x.company_id=s.company_id AND x.category_id=m.category_id AND x.name=s.name)""")
+
+
+# version 19 is already used in existing databases, so the next new step is 20
 MIGRATIONS = [(1, "rename old tables and columns", rename_old_names),
               (2, "create missing tables and columns", create_missing),
               (3, "decimal money and quantities", use_decimals),
@@ -189,7 +231,13 @@ MIGRATIONS = [(1, "rename old tables and columns", rename_old_names),
               (15, "login session, device and IP", create_missing),
               (16, "historical sale cost and festival calendar", add_sale_cost),
               (17, "attendance, leave, payroll, notifications, reconciliation and backup settings",
-               add_login_security)]
+               add_login_security),
+              (18, "rack code and floor", create_missing),
+              (20, "product setup", add_product_setup),
+              (21, "separate subcategories table", split_subcategories),
+              (22, "supplier return slips", add_return_slips),
+              (23, "measure of the unit quantity", create_missing),
+              (24, "opening order slips", create_missing)]
 
 
 def _applied(cursor):

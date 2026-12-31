@@ -334,7 +334,10 @@ def check_password(user_id, password):
         return False
 
     row = _fetch_one("SELECT password FROM users WHERE user_id=%s", (user_id,))
-    return bool(row and row["password"] and bcrypt.checkpw(password.encode(), row["password"].encode()))
+    try:
+        return bool(row and row["password"] and bcrypt.checkpw(password.encode(), row["password"].encode()))
+    except ValueError:      # the saved value is not a valid password hash
+        return False
 
 
 def set_password(user_id, password):
@@ -557,8 +560,18 @@ def get_record_log(company_id, kind, item_id):
 
 
 def set_status(company_id, table, item_id, active):
-    return _execute_commit(f"UPDATE {table} SET is_active=%s, updated_by=%s WHERE {ID_COLUMN[table]}=%s AND company_id=%s",
-                           (int(active), actor(), item_id, company_id))
+    saved = _execute_commit(f"UPDATE {table} SET is_active=%s, updated_by=%s WHERE {ID_COLUMN[table]}=%s AND company_id=%s",
+                            (int(active), actor(), item_id, company_id))
+    if saved and table == "products":
+        if not active:
+            _execute_commit("UPDATE products SET rack=NULL WHERE product_id=%s AND company_id=%s",
+                            (item_id, company_id))
+        else:     # made inactive before this change: drop a rack that another product now holds
+            _execute_commit("""UPDATE products p JOIN products o ON o.company_id=p.company_id
+                               AND o.product_id<>p.product_id AND o.warehouse=p.warehouse AND o.rack=p.rack
+                               AND COALESCE(o.is_active,1)=1
+                               SET p.rack=NULL WHERE p.product_id=%s AND p.company_id=%s""", (item_id, company_id))
+    return saved
 
 
 def get_kind_log(company_id, kind):

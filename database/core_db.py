@@ -1,6 +1,8 @@
 """core_db: shared query and transaction helpers."""
 import logging
+import queue
 import mysql.connector
+from mysql.connector.pooling import PooledMySQLConnection
 from contextlib import contextmanager
 from decimal import Decimal
 from database.connection_db import connect_db
@@ -54,25 +56,69 @@ def plain(row):
     return row
 
 
+# Opening a connection is slow, so a few finished ones are kept for the next query.
+_idle = queue.LifoQueue(maxsize=4)
+
+
+def _take():
+    while True:
+        try:
+            conn = _idle.get_nowait()
+        except queue.Empty:
+            return connect_db()
+        if conn.is_connected():
+            return conn
+        _close(conn)
+
+
+def _close(conn):
+    try:
+        conn.close()
+    except mysql.connector.Error:
+        log.warning("Could not close a database connection")
+
+
+def _give_back(conn, clean):
+    # a connection from a pool goes back to its own pool
+    if clean and not isinstance(conn, PooledMySQLConnection):
+        try:
+            _idle.put_nowait(conn)
+            return
+        except queue.Full:
+            pass
+    _close(conn)
+
+
 @contextmanager
 def transaction(dictionary=False):
     """All statements are saved together, or none of them."""
-    conn = connect_db()
+    conn = _take()
     if conn is None:
         raise DatabaseError("Cannot connect to the database.")
-    cursor = conn.cursor(dictionary=dictionary, buffered=True)
+    cursor, clean = None, False
     try:
+        cursor = conn.cursor(dictionary=dictionary, buffered=True)
         yield cursor
         conn.commit()
+        clean = True
     except mysql.connector.Error as error:
-        conn.rollback()
+        clean = _rollback(conn)
         raise _error(error) from error
     except BaseException:
-        conn.rollback()
+        clean = _rollback(conn)
         raise
     finally:
-        cursor.close()
-        conn.close()
+        if cursor is not None:
+            cursor.close()
+        _give_back(conn, clean)
+
+
+def _rollback(conn):
+    try:
+        conn.rollback()
+        return True
+    except mysql.connector.Error:
+        return False
 
 
 def _fetch_all(query, params=()):
@@ -94,3 +140,10 @@ def _execute_commit(query, params=(), fetch_lastrow=False):
             return cursor.lastrowid if fetch_lastrow else True
     except DatabaseError:
         return None
+
+
+def product_label(t):
+    """SQL for a product's shown name, like biscuit (60 kg). t is the products table or its alias."""
+    return (f"CASE WHEN {t}.unit_quantity>0 THEN CONCAT({t}.product_name, ' (', "
+            f"TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST({t}.unit_quantity AS CHAR))), ' ', "
+            f"COALESCE(NULLIF({t}.unit_measure, ''), {t}.unit, ''), ')') ELSE {t}.product_name END")

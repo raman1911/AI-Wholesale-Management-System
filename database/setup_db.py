@@ -17,13 +17,17 @@ def table(key, columns, *extra, mutable=True):
     return lines + ([f"PRIMARY KEY ({key})"] if key else []) + list(extra)
 
 
+def without(lines, column):
+    return [line for line in lines if line.split()[0] != column]
+
+
 TABLES = {
-    "companies": table("company_id", """company_name varchar(100) NOT NULL; owner_name varchar(100) NOT NULL;
+    "companies": without(table("company_id", """company_name varchar(100) NOT NULL; owner_name varchar(100) NOT NULL;
         business_type varchar(100); gst_number varchar(100); phone varchar(20) NOT NULL; email varchar(100);
         address text NOT NULL; city varchar(50); state varchar(50); pincode varchar(10); industry varchar(50);
         gst_status varchar(20); pan_number varchar(10); country varchar(50) DEFAULT 'India';
         owner_mobile varchar(20); designation varchar(50); owner_email varchar(100); login_email varchar(100);
-        is_active int DEFAULT 1"""),
+        is_active int DEFAULT 1"""), "created_by"),
     "users": table("user_id", """company_id int NOT NULL; username varchar(50); password varchar(100);
         role varchar(20); name varchar(100); phone varchar(20); email varchar(100); gender varchar(10);
         date_of_birth date; address varchar(255); city varchar(50); emergency_contact varchar(20);
@@ -50,32 +54,35 @@ TABLES = {
         is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY one_customer (company_id, name, phone)"),
     "products": table("product_id", f"""company_id int NOT NULL; product_name varchar(100) NOT NULL;
         category varchar(100); brand varchar(100); unit varchar(20); purchase_price {MONEY};
-        selling_price {MONEY}; stock_quantity {QTY} DEFAULT 0; minimum_stock {QTY} DEFAULT 0; description text;
-        sub_category varchar(50); package_type varchar(30); unit_quantity {QTY}; business_type varchar(50);
+        selling_price {MONEY}; stock_quantity {QTY} DEFAULT 0; minimum_stock {QTY} DEFAULT 0;
+        sub_category varchar(50); unit_quantity {QTY}; unit_measure varchar(10);
         barcode varchar(50); hsn_code varchar(20); manufacturer varchar(100); origin varchar(50);
-        model_number varchar(100); units_per_pack int; specifications text; retail_price {MONEY}; mrp {MONEY};
+        model_number varchar(100); specifications text; retail_price {MONEY}; mrp {MONEY};
         direct_price {MONEY}; tax_rate decimal(5,2); tax_pricing varchar(30); warehouse varchar(100);
         rack varchar(50); track_expiry int; track_batch int; track_serial int; track_warranty int;
         notes varchar(1000); is_active int DEFAULT 1; opening_stock {QTY}; product_code varchar(50);
         maximum_stock {QTY}; warranty_months int; warranty_terms varchar(300)"""),
     "categories": table("category_id", """company_id int NOT NULL; name varchar(100) NOT NULL;
-        parent varchar(100) NOT NULL DEFAULT ''; description varchar(300); is_active int NOT NULL DEFAULT 1""",
+        parent varchar(100) NOT NULL DEFAULT ''; code varchar(20); description varchar(300); is_active int NOT NULL DEFAULT 1""",
         "UNIQUE KEY category_name (company_id, parent, name)"),
+    "subcategories": table("subcategory_id", """company_id int NOT NULL; category_id int NOT NULL;
+        name varchar(100) NOT NULL; code varchar(20); description varchar(300); is_active int NOT NULL DEFAULT 1""",
+        "UNIQUE KEY subcategory_name (company_id, category_id, name)"),
     "brands": table("brand_id", """company_id int NOT NULL; name varchar(100) NOT NULL;
         is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY brand_name (company_id, name)"),
     "units": table("unit_id", """company_id int NOT NULL; name varchar(20) NOT NULL;
-        base_unit varchar(20) NOT NULL DEFAULT ''; factor decimal(14,4) NOT NULL DEFAULT 1;
+        symbol varchar(10); unit_type varchar(30);
+        factor decimal(14,4) NOT NULL DEFAULT 1;
         is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY unit_name (company_id, name)"),
-    "package_types": table("package_id", """company_id int NOT NULL; name varchar(30) NOT NULL;
-        is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY package_name (company_id, name)"),
     "cancelled_bills": table("cancel_id", """company_id int NOT NULL; bill_number varchar(100) NOT NULL;
         customer_name varchar(100); total decimal(12,2); reason varchar(300); details longtext""", mutable=False),
     "warehouses": table("warehouse_id", """company_id int NOT NULL; name varchar(100) NOT NULL;
         code varchar(20) NOT NULL; address varchar(300); manager_id int; is_active int NOT NULL DEFAULT 1""",
         "UNIQUE KEY warehouse_name (company_id, name)", "UNIQUE KEY warehouse_code (company_id, code)"),
     "warehouse_locations": table("location_id", """company_id int NOT NULL; warehouse_id int NOT NULL;
-        rack varchar(50) NOT NULL; shelf varchar(50) NOT NULL DEFAULT ''; note varchar(200)""",
-        "UNIQUE KEY place (company_id, warehouse_id, rack, shelf)"),
+        rack varchar(50) NOT NULL; note varchar(200);
+        rack_code varchar(20); floor varchar(50)""",
+        "UNIQUE KEY place_rack (company_id, warehouse_id, rack)"),
     "warehouse_stock": table("stock_id", f"""company_id int NOT NULL; product_id int NOT NULL;
         warehouse_id int NOT NULL; quantity {QTY} NOT NULL""",
         "UNIQUE KEY one_place (company_id, product_id, warehouse_id)"),
@@ -116,7 +123,7 @@ TABLES = {
         bill_number varchar(50) NOT NULL; amount {MONEY} NOT NULL; paid_date date NOT NULL; mode varchar(30)"""),
     "purchase_orders": table("order_id", """expected_date date; company_id int NOT NULL; supplier_id int NOT NULL;
         order_date date NOT NULL; status varchar(20) NOT NULL DEFAULT 'Waiting'; bill_number varchar(50); discount_percent decimal(5,2);
-        gst_percent decimal(5,2); delivery decimal(12,2)"""),
+        gst_percent decimal(5,2); delivery decimal(12,2); is_opening int"""),
     "purchase_order_items": table("item_id", f"""company_id int NOT NULL; order_id int NOT NULL;
         product_id int NOT NULL; product_name varchar(150) NOT NULL; unit varchar(20);
         quantity {QTY} NOT NULL; received_quantity {QTY}; rate {MONEY}"""),

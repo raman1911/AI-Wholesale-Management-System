@@ -1,8 +1,10 @@
-from utils.ui import can
+from utils.ui import list_view, can
 from datetime import date
 from urllib.parse import quote
 
+import pandas as pd
 import streamlit as st
+from utils.ui import section
 from utils.ui import list_controls
 from database import get_products
 from database.users_db import get_company_details
@@ -19,21 +21,19 @@ from services.purchase_service import save_bill, add_payments
 from utils.helpers import show_quantity
 from utils.rules import sellers, label as pack_label, active
 from utils.ui import split_payment
-from utils.documents import rough_bill_pdf, rough_bill_text, rough_no
+from utils.documents import rough_bill_pdf, rough_no
 from utils.documents import supplier_bill_pdf
 from utils.documents import screen_rows
-from utils.ui import return_entry, return_history
 from utils.ui import refund_box
 from database.purchases_db import close_order
 from database.billing_db import opening_suppliers
-from utils.dashboard_charts import header
-from utils.dashboard_charts import kpi_cards
-from utils.dashboard_charts import short_money
-from utils.dashboard_charts import attachments
-from database.billing_db import query_value
-from database.billing_db import dues
-import pandas as pd
-from database.core_db import _fetch_all
+from utils.dashboard_charts import STYLE, attachments
+from database.purchases_db import get_slips, get_slip_items, returnable, create_slip, cancel_slip, receive_slip
+from database.billing_db import get_returns, return_factor
+from database.products_db import bill_serials
+from utils.documents import to_pdf, rough_bill_text
+from utils.ui import REASONS
+from database.core_db import _fetch_all, product_label
 from utils.helpers import RATES
 from utils.ui import warehouse_box
 from utils.documents import order_totals
@@ -45,14 +45,14 @@ def purchase_page_content(company_id):
     if message:
         st.toast(message, icon="✅")
 
-
-    views = [(title, show) for title, action, show in (("Order Entry", "New order", order_entry), ("Order History", "Receive goods", order_history),
-                                                  ("Bills & Payments", "View", bills_and_payments), ("Return to Supplier", "Receive goods", supplier_return),
-                                                  ("Return History", "View", supplier_return_history))
-             if can("Purchase", action)]
-    for tab, (_, show) in zip(st.tabs([title for title, _ in views]), views):
-        with tab:
-            show(company_id)
+    views = [(title, show) for title, action, show in (
+        ("Order Entry", "New order", order_entry), ("Order Tracking", "Receive goods", order_tracking),
+        ("Bills & Payment", "View", bills_and_payments), ("Return Entry", "Receive goods", return_entry),
+        ("Return Tracking", "Receive goods", return_tracking), ("Return History", "View", return_history))
+        if can("Purchase", action)]
+    if views:
+        view = section([title for title, _ in views], "purchase")
+        dict(views)[view](company_id)
 
 
 def order_items(company_id, order_id):
@@ -79,7 +79,7 @@ def choose_product(product_id, products, suppliers, cart):
     if cart["items"]:
         found = [d for d in found if d["supplier_id"] == cart["supplier_id"]]
     if not found:
-        st.warning(f"No matching supplier for {product['product_name']} here. "
+        st.warning(f"No matching supplier for {pack_label(product)} here. "
                    "Add its name in the supplier's Product Names, or clear the current items.")
         return
 
@@ -89,7 +89,7 @@ def choose_product(product_id, products, suppliers, cart):
     st.session_state[f"item_{st.session_state.get('order_n', 0)}"] = f"{pack_label(product)} (#{product_id})"
     st.session_state[f"order_qty_{st.session_state.get('order_n', 0)}"] = float(max((product["minimum_stock"] or 0) - (product["stock_quantity"] or 0), 1))
     names = ", ".join(d["company_name"] for d in found)
-    st.info(f"Ordering {product['product_name']}. Available from: {names}")
+    st.info(f"Ordering {pack_label(product)}. Available from: {names}")
 
 
 def estimate(items, products):
@@ -106,9 +106,9 @@ def show_estimate(items, products, terms=(0, 0, 0)):
     off, percent, delivery = terms
     discount = round(total * off / 100, 2)
     gst = round((total - discount) * percent / 100, 2)
-    st.subheader(f"Estimated total: ₹{total - discount + gst + delivery:,.2f}")
+    st.subheader(f"Expected bill amount: ₹{total - discount + gst + delivery:,.2f}")
     st.caption(f"Items ₹{total:,.2f}  |  Discount ₹{discount:,.2f}  |  GST ₹{gst:,.2f}  |  Delivery ₹{delivery:,.2f}")
-    st.caption("Uses your rates, else Product list prices. The final amount comes from the supplier's bill.")
+    st.caption("Only for you, not printed on the order slip. The final rates come from the supplier's bill.")
     if missing:
         st.caption(f"{missing} item(s) have no purchase price, so they are not counted.")
 
@@ -156,12 +156,12 @@ def opening_bill(company_id):
     if st.button("➕ Add Item", key="open_add"):
         if not picked or not quantity or price is None:
             st.warning("Enter the product, quantity and price (0 if free).")
-            st.stop()
-        product_id = choices[picked]["product_id"]
-        items[:] = [i for i in items if i["product_id"] != product_id]
-        items.append({"product_id": product_id, "name": picked, "quantity": show_quantity(quantity), "purchase_price": float(price)})
-        st.session_state["open_n"] = n + 1
-        st.rerun()
+        else:
+            product_id = choices[picked]["product_id"]
+            items[:] = [i for i in items if i["product_id"] != product_id]
+            items.append({"product_id": product_id, "name": picked, "quantity": show_quantity(quantity), "purchase_price": float(price)})
+            st.session_state["open_n"] = n + 1
+            st.rerun()
     if not items:
         return
 
@@ -202,18 +202,7 @@ def opening_bill(company_id):
                 st.error(message)
                 return
             st.session_state.pop(f"{key}_{company_id}")
-            done("Opening bill saved. Stock and supplier updated.")
-
-
-def supplier_return(company_id):
-    bills = {f"{b['bill_number']} | {b['company_name']}": (b["supplier_id"], b["bill_number"])
-             for b in get_bills(company_id)}
-    return_entry(company_id, "purchase", bills,
-                 lambda supplier_id, number: get_return_lines(company_id, "purchase", supplier_id, number))
-
-
-def supplier_return_history(company_id):
-    return_history(company_id, "purchase")
+            done("Opening bill saved. See it in Order Tracking and Bills & Payment.")
 
 
 # ---------- make a order slip ----------
@@ -272,31 +261,28 @@ def new_order(company_id):
               or any(d["supplier_id"] == supplier["supplier_id"] for d in sellers(p, suppliers))]
     choices = {f"{pack_label(p)} (#{p['product_id']})": p for p in theirs}
     n = st.session_state.get("order_n", 0)
-    col1, col2, col3 = st.columns([3, 1, 1])
+    col1, col2 = st.columns([3, 1])
     label = col1.selectbox("Item", list(choices), index=None, placeholder="Enter product name",
                            key=f"item_{n}")
     quantity = col2.number_input("Quantity", min_value=0.0, step=1.0, format="%g", key=f"order_qty_{n}")
-    rate = col3.number_input("Rate (₹, optional)", min_value=0.0, value=None, format="%.2f", key=f"order_rate_{n}")
 
     if st.button("➕ Add Item"):
         if not label or not quantity:
             st.warning("Enter the product name and number of products.")
-            st.stop()
-        if not supplier:
+        elif not supplier:
             st.warning("Choose the supplier company.")
-            st.stop()
-        st.session_state["order_n"] = n + 1     # empties the boxes
-        product = choices[label]
-        cart["supplier_id"] = supplier["supplier_id"]
-        same = next((i for i in items if i["product_id"] == product["product_id"]), None)
-        if same:
-            same["quantity"] = show_quantity(same["quantity"] + quantity)
-            same["rate"] = same.get("rate") if rate is None else rate
         else:
-            items.append({"product_id": product["product_id"], "product_name": pack_label(product),
-                          "unit": product.get("unit"), "quantity": show_quantity(quantity), "rate": rate})
-        st.session_state.pop(f"last_order_{company_id}", None)
-        st.rerun()
+            st.session_state["order_n"] = n + 1     # empties the boxes
+            product = choices[label]
+            cart["supplier_id"] = supplier["supplier_id"]
+            same = next((i for i in items if i["product_id"] == product["product_id"]), None)
+            if same:
+                same["quantity"] = show_quantity(same["quantity"] + quantity)
+            else:
+                items.append({"product_id": product["product_id"], "product_name": pack_label(product),
+                              "unit": product.get("unit"), "quantity": show_quantity(quantity)})
+            st.session_state.pop(f"last_order_{company_id}", None)
+            st.rerun()
 
     if not items:
         return
@@ -306,8 +292,7 @@ def new_order(company_id):
     for number, item in enumerate(items):
         col1, col2, col3 = st.columns([4, 3, 1])
         col1.write(f"{number + 1}. {item['product_name']}")
-        price = "" if item.get("rate") is None else f" × ₹{item['rate']:,.2f}"
-        col2.write(f"{item['quantity']} {item['unit'] or ''}{price}")
+        col2.write(f"{item['quantity']} {item['unit'] or ''}")
         if col3.button("❌", key=f"remove_{number}"):
             items.pop(number)
             st.rerun()
@@ -335,44 +320,89 @@ def new_order(company_id):
 
 # ---------- 2. waiting order slips and receiving goods ----------
 
-def order_history(company_id):
+def order_tracking(company_id):
     orders = get_orders(company_id)
-    names = {"Waiting": "Waiting", "Delivered": "Received", "Cancelled": "Cancelled"}
-    counts = {k: sum(o["status"] == v for o in orders) for k, v in names.items()}
-    view = st.radio("Status", list(names), horizontal=True, format_func=lambda k: f"{k} ({counts[k]})")
-    waiting = [o for o in orders if o["status"] == names[view]]
-    if not waiting:
-        st.info(f"No {view.lower()} order slips.")
+    opened = {(r["supplier_id"], r["bill_number"]) for r in _fetch_all(
+        "SELECT supplier_id, bill_number FROM opening_bills WHERE company_id=%s", (company_id,))}
+    rows = [{"no": rough_no(o["order_id"]), "kind": "Order slip", "status": o["status"], "name": o["company_name"],
+             "date": o["order_date"], "bill": o["bill_number"], "order": o} for o in orders]
+    rows += [{"no": "Opening", "kind": "Opening bill", "status": "Received", "name": b["company_name"],
+              "date": b["bill_date"], "bill": b["bill_number"], "opening": b}
+             for b in get_bills(company_id) if (b["supplier_id"], b["bill_number"]) in opened]
+
+    view, shown = status_filter(rows, "orders")
+    if not shown:
         return
 
-    firm = st.selectbox("Company name", ["All"] + sorted({o["company_name"] for o in waiting}))
-    waiting = [o for o in waiting if firm in ("All", o["company_name"])]
+    def actions(i):
+        row = shown[i]
+        found = [("View", lambda: slip_view(company_id, row))]
+        if row["status"] == "Waiting":
+            order = row["order"]
+            found.append(("Received", lambda: order_popup(company_id, order)))
+            if order["bill_number"]:      # partly received earlier: it can be closed, not cancelled
+                found.append(("Close", lambda: confirm_box(
+                    "The rest of this order will not come.", lambda: close_order(company_id, order["order_id"]),
+                    "Order closed.")))
+            else:
+                found.append(("Cancelled", lambda: confirm_box(
+                    f"Cancel order {row['no']}?", lambda: cancel_order(company_id, order["order_id"]),
+                    "Order cancelled.")))
+        return found
 
-    widths = [1, 2, 3, 3, 2, 1]
-    products = {o["order_id"]: ", ".join(i["product_name"] for i in order_items(company_id, o["order_id"]))
-                for o in waiting}
-    order, start, _ = list_controls(pd.DataFrame([{"Order No": rough_no(o["order_id"]), "Supplier": o["company_name"],
-                                    "Products": products[o["order_id"]], "Date": str(o["order_date"]),
-                                    **({} if view == "Waiting" else {"Bill No": o["bill_number"] or "-"})}
-                                   for o in waiting]), f"orders_{view}", "order_slips", f"{view} order slips", search=True)
-    for column, title in zip(st.columns(widths), ["Sr No", "Order No", "Supplier", "Products", "Date", "Open" if view == "Waiting" else "Bill No"]):
-        column.markdown(f"**{title}**")
-
-    for sr, o in enumerate((waiting[i] for i in order), start=start + 1):
-        row = st.columns(widths)
-        row[0].write(sr)
-        row[1].write(rough_no(o["order_id"]))
-        row[2].write(o["company_name"])
-        row[3].write(products[o["order_id"]])
-        row[4].write(str(o["order_date"]))
-        if view == "Waiting":
-            if row[5].button("📝", key=f"open_{o['order_id']}"):
-                order_popup(company_id, o)
-        else:
-            row[5].write(o["bill_number"] or "-")
+    list_view([{"Order No": r["no"], "Type": r["kind"], "Supplier": r["name"], "Date": str(r["date"]),
+                "Bill No": r["bill"] or "-", "Status": r["status"]} for r in shown],
+              f"orders_{view}", "order_slips", f"{view} order slips", actions=actions)
 
 
-@st.dialog("Mark as Delivered", width="large")
+def status_filter(rows, key):
+    """Waiting / Received / Cancelled and supplier filters. Returns (status, matching rows)."""
+    counts = {k: sum(r["status"] == k for r in rows) for k in ("Waiting", "Received", "Cancelled")}
+    view = st.radio("Status", list(counts), horizontal=True, format_func=lambda k: f"{k} ({counts[k]})",
+                    key=f"{key}_status")
+    shown = [r for r in rows if r["status"] == view]
+    if not shown:
+        st.info(f"Nothing is {view.lower()}.")
+        return view, []
+    firm = st.selectbox("Company name", ["All"] + sorted({r["name"] for r in shown}), key=f"{key}_firm")
+    return view, [r for r in shown if firm in ("All", r["name"])]
+
+
+@st.dialog("Please confirm")
+def confirm_box(question, run, message):
+    st.write(question)
+    if st.button("Yes, continue", type="primary"):
+        if run():
+            done(message)
+        st.error("Could not save. It may already be received or cancelled.")
+
+
+@st.dialog("Order Slip", width="large")
+def slip_view(company_id, row):
+    """The full slip, read only: no supplier entry."""
+    st.subheader(f"{row['no']} - {row['name']}")
+    st.write(f"**Date:** {row['date']}  |  **Status:** {row['status']}  |  **Bill No:** {row['bill'] or '-'}")
+    if "opening" in row:
+        bill = row["opening"]
+        items = get_bill_items(company_id, bill["supplier_id"], bill["bill_number"])
+        st.dataframe([{"Item": i["product_name"], "Quantity": str(i["quantity"]),
+                       "Price (₹)": float(i["purchase_price"]), "Amount (₹)": float(i["total_amount"])}
+                      for i in items], hide_index=True)
+        st.write(f"**Bill total:** ₹{float(bill['total']):,.2f}")
+        return
+    order = row["order"]
+    items = order_items(company_id, order["order_id"])
+    if order["expected_date"]:
+        st.write(f"**Expected delivery:** {order['expected_date']}")
+    st.dataframe([{"Sr No": n, "Item": i["product_name"], "Quantity": f"{float(i['quantity']):g} {i['unit'] or ''}",
+                   "Rate (₹)": "-" if i["rate"] is None else f"{float(i['rate']):,.2f}"}
+                  for n, i in enumerate(items, start=1)], hide_index=True)
+    for name, value in order_totals(order, items):
+        st.write(f"{name}: ₹{value:,.2f}")
+    share_rough_bill(company_id, order, items, "history")
+
+
+@st.dialog("Receive Order", width="large")
 def order_popup(company_id, order):
     key = order["order_id"]
     items = order_items(company_id, key)
@@ -380,9 +410,6 @@ def order_popup(company_id, order):
     by_id = {p["product_id"]: p for p in products}
 
     st.subheader(f"{rough_no(key)} - {order['company_name']}")
-    share_rough_bill(company_id, order, items, "history")
-    if order["expected_date"]:
-        st.write(f"**Expected delivery:** {order['expected_date']}")
     st.caption("Enter the supplier's bill below. Put quantity 0 for items that did not come.")
 
     ordered = {i["product_id"] for i in items}
@@ -463,7 +490,7 @@ def order_popup(company_id, order):
         elif unnumbered:
             st.warning("Enter one different serial number for each unit of: " + ", ".join(unnumbered))
         elif not received:
-            st.warning("No item is received. Cancel the order if nothing will come.")
+            st.warning("No item is received. Use Cancelled if nothing will come.")
         elif blank:
             st.warning("Enter the price for every received item (0 if it is free).")
         elif not bill_number:
@@ -475,20 +502,9 @@ def order_popup(company_id, order):
                                        charges=(delivery, gst, discount), payments=parts, order_id=key,
                                        warehouse_id=warehouse)
             if saved:
-                done("Purchase saved and stock updated.")
+                done("Order received. Supplier bill saved in Bills & Payment.")
             else:
                 st.error(message)
-
-    if any(got.values()) and st.button("Close order (the rest will not come)", key=f"close_{key}"):
-        close_order(company_id, key)
-        done("Order closed.")
-    st.divider()
-    sure = st.checkbox("I want to cancel this order", key=f"sure_{key}")
-    if st.button("Cancel Order", disabled=not sure):
-        if cancel_order(company_id, key):
-            done("Order cancelled.")
-        else:
-            st.error("Could not cancel the order.")
 
 
 # ---------- 3. bills and payments ----------
@@ -528,33 +544,20 @@ def bills_and_payments(company_id):
         st.info("No bills found.")
         return
 
-    order, start, _ = list_controls(pd.DataFrame([{"Bill": b["bill_number"], "Supplier": b["company_name"],
-                                    "Date": str(b["bill_date"]), "Total": b["total"], "Paid": b["paid"],
-                                    "To pay": b["left"], "Status": b["status"]} for b in shown]),
-                                    "purchase_bills", "purchase_bills", "Purchase bills", search=True)
-
-    widths = [1, 2, 3, 2, 2, 2, 2, 1]
-    titles = ["Sr No", "Bill No", "Supplier", "Date", "Total", "To pay", "Status", "Open"]
-    for column, title in zip(st.columns(widths), titles):
-        column.markdown(f"**{title}**")
-
-    for number, b in enumerate(shown[i] for i in order):
-        row = st.columns(widths)
-        row[0].write(start + number + 1)
-        row[1].write(b["bill_number"])
-        row[2].write(b["company_name"])
-        row[3].write(str(b["bill_date"]))
-        row[4].write(f"₹{b['total']:,.2f}")
-        row[5].write(f"₹{b['left']:,.2f}")
-        row[6].write(b["status"])
-        if row[7].button("📝", key=f"bill_open_{b['supplier_id']}_{b['bill_number']}"):
-            bill_popup(company_id, b)
+    list_view([{"Bill No": b["bill_number"], "Supplier": b["company_name"], "Date": str(b["bill_date"]),
+                "Total (₹)": float(b["total"]), "Paid (₹)": float(b["paid"]), "To pay (₹)": float(b["left"]),
+                "Status": b["status"]} for b in shown],
+              "purchase_bills", "purchase_bills", "Purchase bills",
+              actions=lambda i: [("Open", lambda: bill_popup(company_id, shown[i]))])
 
 
 @st.dialog("Supplier Bill", width="large")
 def bill_popup(company_id, bill):
     st.write(f"**Bill No:** {bill['bill_number']}")
     st.write(f"**Company Name:** {bill['company_name']}")
+    st.write(f"**Bill date:** {bill['bill_date']}  |  **Total:** ₹{bill['total']:,.2f}  |  "
+             f"**Paid:** ₹{bill['paid']:,.2f}  |  **To pay:** ₹{max(bill['left'], 0):,.2f}")
+    bill_extras(company_id, bill)
     which = (company_id, bill["supplier_id"], bill["bill_number"])
     items, payments = get_bill_items(*which), get_payments(*which)
     st.dataframe(screen_rows(items, "purchase_price", bill), hide_index=True)
@@ -584,42 +587,257 @@ def bill_popup(company_id, bill):
                 st.error("Could not add the payment.")
     elif bill["left"] < 0 and can("Purchase", "Payments"):
         refund_box(company_id, "purchase", bill["supplier_id"], bill)
-    else:
+    elif bill["left"] == 0:
         st.success("This bill is fully paid.")
 
 
-def summary_cards(company_id):
-    base = "SELECT COUNT(*) AS n FROM purchase_orders WHERE company_id=%s AND status=%s"
-    bills = "SELECT COUNT(DISTINCT supplier_id, bill_number) AS n FROM purchases WHERE company_id=%s"
-    return [("Open orders", int(query_value(base, company_id, "Waiting"))),
-            ("Received orders", int(query_value(base, company_id, "Received"))),
-            ("Purchase bills", int(query_value(bills, company_id))),
-            ("Pending payments", short_money(dues(company_id, "purchase")[0]))]
-
-
-def extra_tools(company_id):
-    bills = _fetch_all("""SELECT DISTINCT p.supplier_id, p.bill_number, s.company_name FROM purchases p
-                          JOIN suppliers s ON s.supplier_id=p.supplier_id WHERE p.company_id=%s""", (company_id,))
-    if not bills:
-        return
-    with st.expander("Batches and expiry dates"):
-        batches = _fetch_all("""SELECT p.product_name, b.batch_no, b.expiry_date, b.quantity AS received,
-                                       b.quantity - COALESCE((SELECT SUM(u.quantity) FROM batch_uses u
-                                       WHERE u.company_id=b.company_id AND u.batch_id=b.batch_id), 0) AS remaining,
-                                       b.bill_number FROM product_batches b
-                                JOIN products p ON p.product_id=b.product_id
-                                WHERE b.company_id=%s ORDER BY b.expiry_date IS NULL, b.expiry_date""",
-                             (company_id,))
-        st.caption("Sales and supplier returns reduce what is left in each batch.")
-        st.dataframe(pd.DataFrame(batches), hide_index=True)
-    with st.expander("Purchase bill attachments"):
-        bill = st.selectbox("Bill", bills, format_func=lambda b: f"{b['company_name']} · {b['bill_number']}")
+def bill_extras(company_id, bill):
+    batches = _fetch_all(f"""SELECT {product_label('p')} AS product_name, b.batch_no, b.expiry_date, b.quantity AS received,
+                                   b.quantity - COALESCE((SELECT SUM(u.quantity) FROM batch_uses u
+                                   WHERE u.company_id=b.company_id AND u.batch_id=b.batch_id), 0) AS remaining
+                            FROM product_batches b JOIN products p ON p.product_id=b.product_id
+                            WHERE b.company_id=%s AND b.supplier_id=%s AND b.bill_number=%s""",
+                         (company_id, bill["supplier_id"], bill["bill_number"]))
+    if batches:
+        with st.expander("Batches and expiry dates"):
+            st.dataframe(batches, hide_index=True)
+    with st.expander("Bill attachments"):
         safe = "".join(c if c.isalnum() else f"_{ord(c)}_" for c in bill["bill_number"])
         attachments(company_id, "purchases", f"{bill['supplier_id']}-{safe}", can("Purchase", "Receive goods"))
 
 
+# ---------- 4. return slip ----------
+
+def return_no(slip_id):
+    return f"RET-{slip_id:04d}"
+
+
+def return_pdf(company_id, title, rows):
+    company = (get_company_details(company_id) or {}).get("company_name") or ""
+    return to_pdf(f"{company} - {title}", pd.DataFrame(rows))
+
+
+def slip_rows(items):
+    return [{"Sr No": n, "Item": i["product_name"], "Quantity": f"{float(i['quantity']):g}", "Reason": i["reason"]}
+            for n, i in enumerate(items, start=1)]
+
+
+def share_return_slip(company_id, slip, items):
+    title = f"Return slip {return_no(slip['slip_id'])}, {slip['company_name']}, bill {slip['bill_number']}"
+    col1, col2 = st.columns(2)
+    col1.download_button("⬇️ Download Return Slip", return_pdf(company_id, title, slip_rows(items)),
+                         f"{return_no(slip['slip_id'])}.pdf", "application/pdf", on_click="ignore",
+                         key=f"rpdf_{slip['slip_id']}")
+    phone = (slip["phone"] or "").strip()
+    number = f"91{phone}" if len(phone) == 10 and phone.isdigit() else ""
+    text = "\n".join([title] + [f"{r['Sr No']}. {r['Item']} - {r['Quantity']} ({r['Reason']})" for r in slip_rows(items)])
+    col2.link_button("📲 Send on WhatsApp", f"https://wa.me/{number}?text={quote(text)}")
+
+
+def return_entry(company_id):
+    last_id = st.session_state.get(f"last_return_{company_id}")
+    last = next((r for r in get_slips(company_id) if r["slip_id"] == last_id), None)
+    if last and last["status"] == "Waiting":
+        st.success(f"Return slip {return_no(last_id)} is ready and saved in Return Tracking.")
+        share_return_slip(company_id, last, get_slip_items(company_id, last_id))
+        st.divider()
+
+    bills = {f"{b['bill_number']} | {b['company_name']}": (b["supplier_id"], b["bill_number"])
+             for b in get_bills(company_id)}
+    if not bills:
+        st.info("No bills to return from yet.")
+        return
+    picked = st.selectbox("Supplier bill", list(bills), index=None, placeholder="Type bill number or name",
+                          key="return_bill")
+    if not picked:
+        return
+    supplier_id, number = bills[picked]
+    cart_key = f"return_cart_{company_id}_{supplier_id}_{number}"
+    items = st.session_state.setdefault(cart_key, [])
+    lines = {f"{x['product_name']} (can return {x['left']:g}) #{x['product_id']}": x
+             for x in returnable(company_id, supplier_id, number)
+             if x["left"] > 0 and x["product_id"] not in {i["product_id"] for i in items}}
+
+    n = st.session_state.get("return_n", 0)
+    col1, col2, col3 = st.columns([3, 1, 2])
+    label = col1.selectbox("Item", list(lines), index=None, key=f"ritem_{n}_{number}")
+    quantity = col2.number_input("Return quantity", min_value=0.0, step=1.0, format="%g", key=f"rqty_{n}_{number}")
+    reason = col3.selectbox("Reason", REASONS, index=None, accept_new_options=True, key=f"rwhy_{n}_{number}")
+    if st.button("➕ Add Item", key="return_add"):
+        if not label or not quantity or not reason:
+            st.warning("Enter the item, quantity and reason.")
+        elif quantity > lines[label]["left"]:
+            st.warning(f"Only {lines[label]['left']:g} can be returned.")
+        else:
+            line = lines[label]
+            items.append({"product_id": line["product_id"], "product_name": line["product_name"],
+                          "quantity": show_quantity(quantity), "reason": reason[:200]})
+            st.session_state["return_n"] = n + 1
+            st.rerun()
+    if not items:
+        return
+
+    st.subheader("Return Items")
+    for index, item in enumerate(items):
+        col1, col2, col3 = st.columns([4, 3, 1])
+        col1.write(f"{index + 1}. {item['product_name']}")
+        col2.write(f"{item['quantity']} - {item['reason']}")
+        if col3.button("❌", key=f"return_remove_{index}"):
+            items.pop(index)
+            st.rerun()
+    if st.button("✅ Done, make return slip", type="primary"):
+        slip_id = create_slip(company_id, supplier_id, number, date.today(), items)
+        if slip_id:
+            st.session_state.pop(cart_key)
+            st.session_state[f"last_return_{company_id}"] = slip_id
+            st.rerun()
+        st.error("Could not save the return slip.")
+
+
+# ---------- 5. return tracking ----------
+
+def return_tracking(company_id):
+    rows = [{**r, "status": r["status"], "name": r["company_name"]} for r in get_slips(company_id)]
+    view, shown = status_filter(rows, "returns")
+    if not shown:
+        return
+
+    def actions(i):
+        slip = shown[i]
+        found = [("View", lambda: return_view(company_id, slip))]
+        if slip["status"] == "Waiting":
+            found.append(("Received", lambda: return_popup(company_id, slip)))
+            found.append(("Cancelled", lambda: confirm_box(
+                f"Cancel return {return_no(slip['slip_id'])}?", lambda: cancel_slip(company_id, slip["slip_id"]),
+                "Return cancelled.")))
+        return found
+
+    list_view([{"Return No": return_no(r["slip_id"]), "Supplier": r["name"], "Bill No": r["bill_number"],
+                "Date": str(r["slip_date"]), "Status": r["status"]} for r in shown],
+              f"return_slips_{view}", "return_slips", f"{view} return slips", actions=actions)
+
+
+@st.dialog("Return Slip", width="large")
+def return_view(company_id, slip):
+    items = get_slip_items(company_id, slip["slip_id"])
+    st.subheader(f"{return_no(slip['slip_id'])} - {slip['company_name']}")
+    st.write(f"**Bill No:** {slip['bill_number']}  |  **Date:** {slip['slip_date']}  |  **Status:** {slip['status']}")
+    st.dataframe(slip_rows(items), hide_index=True)
+    share_return_slip(company_id, slip, items)
+
+
+@st.dialog("Receive Return", width="large")
+def return_popup(company_id, slip):
+    """The supplier has taken the goods back: enter the credit note."""
+    key, number, supplier_id = slip["slip_id"], slip["bill_number"], slip["supplier_id"]
+    st.subheader(f"{return_no(key)} - {slip['company_name']} - bill {number}")
+    st.caption("Put quantity 0 for items the supplier did not accept.")
+    prices = {x["product_id"]: float(x["price"]) for x in get_return_lines(company_id, "purchase", supplier_id, number)}
+    factor = return_factor(company_id, "purchase", supplier_id, number)
+    lines, total, unnumbered = [], 0.0, []
+    for item in get_slip_items(company_id, key):
+        product_id, asked = item["product_id"], float(item["quantity"])
+        col1, col2 = st.columns([3, 2])
+        col1.write(f"**{item['product_name']}**")
+        col1.caption(f"Returning: {asked:g}  |  Reason: {item['reason']}")
+        count = col2.number_input("Accepted quantity", 0.0, asked, asked, format="%g", key=f"acc_{item['item_id']}")
+        numbers = bill_serials(company_id, "purchase", supplier_id, product_id, number)
+        serials = st.multiselect(f"Serial numbers of {item['product_name']}", numbers,
+                                 key=f"acs_{item['item_id']}") if numbers else []
+        if count:
+            if numbers and len(serials) != count:
+                unnumbered.append(item["product_name"])
+            price = prices.get(product_id, 0)
+            total += count * price * factor
+            lines.append({"item_id": item["item_id"], "product_id": product_id, "quantity": count, "price": price,
+                          "reason": item["reason"], "serials": serials})
+    st.subheader(f"Credit value: ₹{total:,.2f}")
+    col1, col2 = st.columns(2)
+    credit_note = col1.text_input("Supplier credit note number", key=f"cn_{key}", max_chars=50).strip()
+    day = col2.date_input("Credit note date", date.today(), key=f"cnd_{key}")
+    if st.button("Save Return", type="primary", key=f"rsave_{key}"):
+        if not lines:
+            st.warning("No item is accepted. Use Cancelled instead.")
+        elif unnumbered:
+            st.warning("Choose one serial number for each unit of: " + ", ".join(unnumbered))
+        elif not credit_note:
+            st.warning("Enter the credit note number.")
+        else:
+            saved, message = receive_slip(company_id, slip, credit_note, day, lines)
+            if saved:
+                done("Return saved. Stock and supplier bill updated.")
+            st.error(message)
+
+
+# ---------- 6. return history ----------
+
+def return_history(company_id):
+    returns = get_returns(company_id, "purchase")
+    if not returns:
+        st.info("No returns yet.")
+        return
+    bills = {(b["supplier_id"], b["bill_number"]): b for b in get_bills(company_id)}
+    groups = {}
+    for r in returns:
+        groups.setdefault((r["party_id"], r["bill_number"]), []).append(r)
+    records = []
+    for key, rows in groups.items():
+        bill = bills.get(key)
+        if not bill:
+            continue
+        total, paid = float(bill["total"]), float(bill["paid"])
+        records.append({"key": key, "rows": rows, "name": bill["company_name"],
+                        "bill": {**bill, "total": total, "paid": paid, "left": round(total - paid, 2)},
+                        "value": sum(float(r["amount"]) for r in rows)})
+
+    col1, col2 = st.columns(2)
+    supplier = col1.selectbox("Supplier", ["All suppliers"] + sorted({r["name"] for r in records}), key="rh_firm")
+    status = col2.radio("Refund status", ["All", "Refund due", "Settled"], horizontal=True)
+    state = lambda r: "Refund due" if r["bill"]["left"] < 0 else "Settled"
+    shown = [r for r in records if supplier in ("All suppliers", r["name"]) and status in ("All", state(r))]
+    col1, col2 = st.columns(2)
+    col1.metric("Returned value", f"₹{sum(r['value'] for r in shown):,.2f}")
+    col2.metric("Refund due", f"₹{sum(max(-r['bill']['left'], 0) for r in shown):,.2f}")
+    if not shown:
+        st.info("No returns found.")
+        return
+    list_view([{"Bill No": r["key"][1], "Supplier": r["name"], "Last return": str(max(x["return_date"] for x in r["rows"])),
+                "Returned (₹)": r["value"], "Refund due (₹)": max(-r["bill"]["left"], 0), "Status": state(r)}
+               for r in shown], "return_history", "purchase_returns", "Purchase returns",
+              actions=lambda i: [("Open", lambda: credit_popup(company_id, shown[i]))])
+
+
+@st.dialog("Return Details", width="large")
+def credit_popup(company_id, record):
+    bill = record["bill"]
+    supplier_id, number = record["key"]
+    st.write(f"**Bill No:** {number}  |  **Company Name:** {record['name']}")
+    notes = [s["credit_note"] for s in get_slips(company_id)
+             if s["status"] == "Received" and (s["supplier_id"], s["bill_number"]) == record["key"]]
+    if notes:
+        st.write(f"**Credit notes:** {', '.join(notes)}")
+    rows = [{"Date": str(r["return_date"]), "Item": r["product_name"], "Quantity": f"{float(r['quantity']):g}",
+             "Value (₹)": f"{float(r['amount']):,.2f}", "Reason": r["reason"]} for r in record["rows"]]
+    st.dataframe(rows, hide_index=True)
+    st.write(f"**Bill after returns:** ₹{bill['total']:,.2f}  |  **Paid:** ₹{bill['paid']:,.2f}")
+    st.download_button("⬇️ Download Return Statement",
+                       return_pdf(company_id, f"Returns, {record['name']}, bill {number}", rows),
+                       "returns.pdf", "application/pdf", on_click="ignore")
+    payments = get_payments(company_id, supplier_id, number)
+    if payments:
+        st.dataframe([{"Amount": float(x["amount"]), "Mode": x["mode"] or "-", "Date": str(x["paid_date"])}
+                      for x in payments], hide_index=True)
+    if bill["left"] < 0 and can("Purchase", "Payments"):
+        refund_box(company_id, "purchase", supplier_id, bill)
+    elif bill["left"] > 0:
+        st.info(f"₹{bill['left']:,.2f} is still to be paid on this bill. Pay it from Bills & Payment.")
+
+
 def purchase_page(company_id):
-    header(company_id, "Purchase", "Orders, receiving, bills, payments and supplier returns.")
-    kpi_cards(summary_cards(company_id))
+    st.html(STYLE)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.title("Purchase", anchor=False, width="content")
+        if st.session_state["user"]["role"] == "Admin":
+            st.button("🔔", key="bell", help="Notifications", on_click=st.session_state.__setitem__,
+                      args=("menu", "🔔 Notifications"))
     purchase_page_content(company_id)
-    extra_tools(company_id)

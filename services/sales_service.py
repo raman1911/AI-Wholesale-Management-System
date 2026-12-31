@@ -4,7 +4,7 @@ import json
 from database import billing_db
 from database import products_db as stock_db
 from database.products_db import record_prices
-from database.core_db import DatabaseError, actor, transaction
+from database.core_db import DatabaseError, actor, transaction, product_label
 from services.bill_service import remove_lines
 from utils.helpers import line_taxes
 from utils.helpers import money, quantity, show_quantity
@@ -65,7 +65,7 @@ def complete_sale(company_id, customer_name, customer_phone, sale_date, items, d
             stock_before = {}
             # products are locked in the same order by every sale, which avoids deadlocks
             for item in sorted(items, key=lambda i: i["product_id"]):
-                cursor.execute("""SELECT product_name, stock_quantity FROM products
+                cursor.execute(f"""SELECT {product_label('products')} AS product_name, stock_quantity FROM products
                                   WHERE product_id=%s AND company_id=%s FOR UPDATE""",
                                (item["product_id"], company_id))
                 found = cursor.fetchone()

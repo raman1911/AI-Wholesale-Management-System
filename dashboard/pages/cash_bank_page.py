@@ -5,12 +5,13 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 import streamlit as st
+from utils.ui import list_view, section
 from utils.ui import list_controls
 
 from database import finance_db as db
 from database.finance_db import get_methods
 from utils.rules import match, read_statement
-from utils.dashboard_charts import header, kpi_cards, short_money
+from utils.dashboard_charts import header, kpi_cards, short_money, top_bar
 from utils.documents import download_row
 
 CATEGORIES = ["Sales", "Purchases", "Expenses", "Salary", "Loan", "Bank charges", "Interest", "Other"]
@@ -76,11 +77,16 @@ def _add_entry(company_id, accounts, balance):
         elif db.add_transaction(company_id, source, target, day, kind, category, reference, amount) is None:
             st.error("Could not save the entry.")
         else:
+            st.session_state["cash_message"] = "Entry saved."
             st.rerun()
 
 
 def cash_bank_page(company_id):
-    header(company_id, "Cash & Bank", "Accounts, cashbook, bankbook and reconciliation.")
+    message = st.session_state.pop("cash_message", None)
+    if message:
+        st.toast(message, icon="✅")
+    top_bar(company_id, "Cash & Bank", "➕ New entry",
+            lambda: st.session_state.update(section_cash="New entry"))
     accounts = db.get_accounts(company_id)
     if not accounts:
         st.info("Add a cash account and a bank account to begin.")
@@ -89,11 +95,10 @@ def cash_bank_page(company_id):
     ledger = _ledger(company_id, accounts)
     balance = ledger.groupby("account_id").amount.sum()
     total = {k: sum(balance.get(a["account_id"], 0) for a in accounts if a["kind"] == k) for k in ("Cash", "Bank")}
-    kpi_cards([("Cash balance", short_money(total["Cash"])), ("Bank balance", short_money(total["Bank"]))])
-
-    books, entry, manage, recon, reports = st.tabs(["Books", "New entry", "Accounts", "Reconciliation",
-                                                    "Account reports"])
-    with books:
+    view = section(["Overview", "Books", "New entry", "Accounts", "Reconciliation", "Account reports"], "cash")
+    if view == "Overview":
+        kpi_cards([("Cash balance", short_money(total["Cash"])), ("Bank balance", short_money(total["Bank"]))])
+    if view == "Books":
         book = st.selectbox("Book", ["All", "Cashbook", "Bankbook"])
         ids = [a["account_id"] for a in accounts if book == "All" or book.startswith(a["kind"])]
         name = st.selectbox("Account filter", ["All"] + [a["name"] for a in accounts if a["account_id"] in ids])
@@ -108,9 +113,12 @@ def cash_bank_page(company_id):
             text = shown.category.fillna("") + " " + shown.reference.fillna("").astype(str)
             shown = shown[text.str.contains(search, case=False, regex=False)]
         table = shown.drop(columns=["account_id", "entry_key"])
-        order, _, _ = list_controls(table, "books", "cash_bank", "Cash and bank book")
-        if order:
-            st.dataframe(table.iloc[order], hide_index=True)
+        table = table.rename(columns={"day": "Date", "account": "Account", "category": "Category",
+                                      "reference": "Reference", "amount": "Amount (₹)", "balance": "Balance (₹)"})
+        if not table.empty:
+            list_view(table, "books", "cash_bank", "Cash and bank book")
+        else:
+            st.info("No entries match these filters.")
         flows = shown[shown.category != "Opening balance"]
         if not flows.empty:
             figure, axis = plt.subplots(figsize=(8, 3))
@@ -118,15 +126,15 @@ def cash_bank_page(company_id):
             axis.set(title="Net money by category", xlabel="Amount", ylabel="")
             st.pyplot(figure)
             plt.close(figure)
-    with entry:
+    if view == "New entry":
         _add_entry(company_id, accounts, balance)
-    with manage:
+    if view == "Accounts":
         st.dataframe(pd.DataFrame([{"Account": a["name"], "Type": a["kind"],
                                     "Balance": balance.get(a["account_id"], 0)} for a in accounts]), hide_index=True)
         _add_account(company_id)
-    with recon:
+    if view == "Reconciliation":
         _reconcile(company_id, accounts, ledger)
-    with reports:
+    if view == "Account reports":
         _account_reports(accounts, ledger)
 
 

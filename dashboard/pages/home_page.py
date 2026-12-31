@@ -19,14 +19,12 @@ from database.purchases_db import get_bills
 from database.reports_db import get_sale_lines
 from database.billing_db import get_returns
 from database.sales_db import get_sale_bills
-from database.purchases_db import get_suppliers
 from database.core_db import DatabaseError
 from utils.ui import can
 from utils.dashboard_charts import RED, VIOLET, bar_chart, short, trend_chart
 from utils.helpers import show_quantity
 from utils.helpers import figures
 from utils.rules import active, label
-from utils.dashboard_charts import header
 from utils.dashboard_charts import kpi_cards
 from utils.dashboard_charts import short_money
 from database.billing_db import query_value
@@ -120,9 +118,7 @@ def show_dashboard(company_id):
 
 
 def top_bar(company_id, user, products, bills, supplier_bills):
-    search_box, add, bell, me = st.columns([6, 2, 1, 2], vertical_alignment="center")
-    query = search_box.text_input("Search", placeholder="Search products, suppliers, bills...",
-                                  icon=":material/search:", label_visibility="collapsed").strip().lower()
+    _, add, bell, me = st.columns([6, 2, 1, 2], vertical_alignment="center")
     if can("Sales", "New sale"):
         add.button("Add Sale", icon=":material/add:", type="primary", width="stretch",
                    on_click=go, args=("💰 Sales",), key="top_sale")
@@ -140,30 +136,6 @@ def top_bar(company_id, user, products, bills, supplier_bills):
                 st.write(f"**{count}** {text}")
     with me.popover(user["username"], icon=":material/account_circle:", width="stretch"):
         st.write(f"**{'Owner' if user['role'] == 'Admin' else user['role']}**")
-
-    if query:
-        search(company_id, query, products, bills, supplier_bills)
-
-
-def search(company_id, query, products, bills, supplier_bills):
-    def match(*values):
-        return query in " ".join(str(v or "") for v in values).lower()
-
-    found = table("Products", [{"Product": label(p), "Brand": p["brand"], "Stock": p["stock_quantity"]}
-                               for p in products if match(p["product_name"], p["brand"])])
-    if can("Suppliers"):
-        found += table("Suppliers", [{"Supplier": s["company_name"], "Phone": s["phone"]}
-                                     for s in get_suppliers(company_id)
-                                     if match(s["company_name"], s["supplier_name"], s["phone"])])
-    found += table("Sale bills", [{"Bill": b["bill_number"], "Customer": b["customer_name"],
-                                   "Amount (₹)": round(b["total"], 2)} for b in bills
-                                  if match(b["bill_number"], b["customer_name"], b["customer_phone"])])
-    found += table("Purchase bills", [{"Bill": b["bill_number"], "Supplier": b["company_name"],
-                                       "Amount (₹)": round(b["total"], 2)} for b in supplier_bills
-                                      if match(b["bill_number"], b["company_name"])])
-    if not found:
-        st.info("Nothing matches your search.")
-    st.divider()
 
 
 def greeting(company_id, user, today):
@@ -229,7 +201,9 @@ def sales_vs_purchases(lines, bills, returns, supplier_bills, cost, today):
         sold = [figures(a, b, lines, bills, returns, cost)[0] for a, b in periods]
         bought = [sum(x["total"] for x in supplier_bills if a <= x["bill_date"] <= b) for a, b in periods]
         if any(sold) or any(bought):
-            st.pyplot(trend_chart(names, {"Sales": (sold, VIOLET), "Purchases": (bought, RED)}))
+            figure = trend_chart(names, {"Sales": (sold, VIOLET), "Purchases": (bought, RED)})
+            st.pyplot(figure)
+            plt.close(figure)
         else:
             st.caption("No sales or purchases in this period.")
     return 1
@@ -406,7 +380,9 @@ def charts(lines, bills, returns, expenses):
         for column, (title, names, values, colour) in zip(st.columns(len(drawn)), drawn):
             with column.container(border=True):
                 st.markdown(f"**{title}**")
-                st.pyplot(bar_chart(names, values, colour))
+                figure = bar_chart(names, values, colour)
+                st.pyplot(figure)
+                plt.close(figure)
     return len(drawn)
 
 
@@ -492,7 +468,8 @@ def recent(company_id, owner, bills, supplier_bills, sale_returns, supplier_retu
         ("Recent sales", [{"Date": b["sale_date"], "Bill": b["bill_number"], "Customer": b["customer_name"],
                            "Amount (₹)": round(b["total"], 2)} for b in newest_sales]),
         ("Recent purchases", [{"Date": b["bill_date"], "Bill": b["bill_number"], "Supplier": b["company_name"],
-                               "Amount (₹)": round(b["total"], 2)} for b in supplier_bills[:5]]))
+                               "Amount (₹)": round(b["total"], 2)}
+                              for b in sorted(supplier_bills, key=lambda b: b["bill_date"], reverse=True)[:5]]))
     if owner:
         shown += table("Recent payments", [
             {"Date": p["paid_date"], "Type": p["kind"], "Name": p["party"], "Mode": p["mode"],
@@ -563,6 +540,8 @@ def overview(company_id, owner):
 
 
 def home_page(company_id):
-    header(company_id, "Home Dashboard", "Business overview, performance, sales trend and alerts.")
-    overview(company_id, st.session_state["user"]["role"] == "Admin")
-    home_page_content(company_id)
+    today, period = st.tabs(["Today", "Period overview"])
+    with today:
+        home_page_content(company_id)
+    with period:
+        overview(company_id, st.session_state["user"]["role"] == "Admin")

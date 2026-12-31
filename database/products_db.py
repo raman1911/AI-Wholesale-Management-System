@@ -1,823 +1,339 @@
-"""products_db: inventory_db, stock_db, product_details_db in one file."""
-from datetime import date
-from utils.helpers import money, quantity, quantity as qty, show_quantity
-from database.core_db import DatabaseError, _execute_commit, _fetch_all, _fetch_one, actor, transaction
-
-
-# ========== inventory_db ==========
-# Categories, brands, units, warehouses, stock changes, batches, serials and customer prices.
-
-UNASSIGNED = "Not assigned"
-
-
-def add_row(table, data):
-    """Returns the new id, or None (for example when the name already exists)."""
-    data = {**data, "created_by": actor()}
-    columns, places = ", ".join(data), ", ".join(["%s"] * len(data))
-    return _execute_commit(f"INSERT INTO {table}({columns}) VALUES({places})", tuple(data.values()), fetch_lastrow=True)
-
-
-def update_row(table, key, company_id, row_id, data):
-    data = {**data, "updated_by": actor()}
-    changes = ", ".join(f"{column}=%s" for column in data)
-    return _execute_commit(f"UPDATE {table} SET {changes} WHERE company_id=%s AND {key}=%s",
-                           (*data.values(), company_id, row_id))
-
-
-def delete_row(table, key, company_id, row_id):
-    return _execute_commit(f"DELETE FROM {table} WHERE company_id=%s AND {key}=%s", (company_id, row_id))
-
-
-def rows_of(table, company_id, order):
-    return _fetch_all(f"SELECT * FROM {table} WHERE company_id=%s ORDER BY {order}", (company_id,))
-
-
-# ---- categories, brands and units. Products store their names, so a rename updates the products too.
-def get_categories(company_id):
-    return rows_of("categories", company_id, "parent, name")
-
-
-def get_brands(company_id):
-    return rows_of("brands", company_id, "name")
-
-
-def get_packages(company_id):
-    return rows_of("package_types", company_id, "name")
-
-
-def get_units(company_id):
-    return rows_of("units", company_id, "name")
-
-
-def import_from_products(company_id):
-    """Adds the categories, brands and units already typed on products to the master lists."""
-    products = _fetch_all("SELECT category, sub_category, brand, unit, package_type FROM products WHERE company_id=%s", (company_id,))
-    have_c = {(c["parent"].lower(), c["name"].lower()) for c in get_categories(company_id)}
-    have_b = {b["name"].lower() for b in get_brands(company_id)}
-    have_u = {u["name"].lower() for u in get_units(company_id)}
-    have_p = {x["name"].lower() for x in get_packages(company_id)}
-    for p in products:
-        pack = (p["package_type"] or "").strip()
-        if pack and pack.lower() not in have_p:
-            add_row("package_types", {"company_id": company_id, "name": pack, "is_active": 1})
-            have_p.add(pack.lower())
-        main, sub = (p["category"] or "").strip(), (p["sub_category"] or "").strip()
-        for parent, name in (("", main), (main, sub)):
-            if name and (parent.lower(), name.lower()) not in have_c:
-                add_row("categories", {"company_id": company_id, "parent": parent, "name": name, "is_active": 1})
-                have_c.add((parent.lower(), name.lower()))
-        brand, unit = (p["brand"] or "").strip(), (p["unit"] or "").strip()
-        if brand and brand.lower() not in have_b:
-            add_row("brands", {"company_id": company_id, "name": brand, "is_active": 1})
-            have_b.add(brand.lower())
-        if unit and unit.lower() not in have_u:
-            add_row("units", {"company_id": company_id, "name": unit, "base_unit": "", "factor": 1, "is_active": 1})
-            have_u.add(unit.lower())
-
-
-def rename_category(company_id, row, name, description, active):
-    try:
-        with transaction() as cursor:
-            cursor.execute("""UPDATE categories SET name=%s, description=%s, is_active=%s, updated_by=%s
-                              WHERE company_id=%s AND category_id=%s""",
-                           (name, description, active, actor(), company_id, row["category_id"]))
-            if name != row["name"]:
-                if row["parent"]:
-                    cursor.execute("""UPDATE products SET sub_category=%s
-                                      WHERE company_id=%s AND category=%s AND sub_category=%s""",
-                                   (name, company_id, row["parent"], row["name"]))
-                else:
-                    cursor.execute("UPDATE products SET category=%s WHERE company_id=%s AND category=%s",
-                                   (name, company_id, row["name"]))
-                    cursor.execute("UPDATE categories SET parent=%s WHERE company_id=%s AND parent=%s",
-                                   (name, company_id, row["name"]))
-        return True
-    except DatabaseError:
-        return False
-
-
-def category_use(company_id, row):
-    if row["parent"]:
-        query = "SELECT product_name FROM products WHERE company_id=%s AND category=%s AND sub_category=%s"
-        params = (company_id, row["parent"], row["name"])
-    else:
-        query, params = "SELECT product_name FROM products WHERE company_id=%s AND category=%s", (company_id, row["name"])
-    return [r["product_name"] for r in _fetch_all(query, params)]
-
-
-def delete_category(company_id, row, move_to=None):
-    """A category in use is deleted only after its products are moved to move_to (a category row)."""
-    if category_use(company_id, row) and not move_to:
-        return False
-    if not row["parent"] and any(c["parent"] == row["name"] for c in get_categories(company_id)):
-        return False     # delete or move the subcategories first
-    try:
-        with transaction() as cursor:
-            if move_to and row["parent"]:
-                cursor.execute("""UPDATE products SET category=%s, sub_category=%s
-                                  WHERE company_id=%s AND category=%s AND sub_category=%s""",
-                               (move_to["parent"], move_to["name"], company_id, row["parent"], row["name"]))
-            elif move_to:
-                cursor.execute("UPDATE products SET category=%s, sub_category='' WHERE company_id=%s AND category=%s",
-                               (move_to["name"], company_id, row["name"]))
-            cursor.execute("DELETE FROM categories WHERE company_id=%s AND category_id=%s",
-                           (company_id, row["category_id"]))
-        return True
-    except DatabaseError:
-        return False
-
-
-def rename_brand_or_unit(company_id, table, column, key, row, data):
-    """table is brands or units. column is the products column that stores the name."""
-    data = {**data, "updated_by": actor()}
-    try:
-        with transaction() as cursor:
-            changes = ", ".join(f"{c}=%s" for c in data)
-            cursor.execute(f"UPDATE {table} SET {changes} WHERE company_id=%s AND {key}=%s",
-                           (*data.values(), company_id, row[key]))
-            if data["name"] != row["name"]:
-                cursor.execute(f"UPDATE products SET {column}=%s WHERE company_id=%s AND {column}=%s",
-                               (data["name"], company_id, row["name"]))
-                if table == "units":
-                    cursor.execute("UPDATE units SET base_unit=%s WHERE company_id=%s AND base_unit=%s",
-                                   (data["name"], company_id, row["name"]))
-        return True
-    except DatabaseError:
-        return False
-
-
-def name_use(company_id, column, name):
-    return _fetch_all(f"SELECT product_name FROM products WHERE company_id=%s AND {column}=%s", (company_id, name))
-
-
-def delete_brand_or_unit(company_id, table, column, key, row, move_to=None):
-    if name_use(company_id, column, row["name"]) and not move_to:
-        return False
-    if table == "units" and any(u["base_unit"] == row["name"] for u in get_units(company_id)):
-        return False     # other units are defined from this one
-    try:
-        with transaction() as cursor:
-            if move_to:
-                cursor.execute(f"UPDATE products SET {column}=%s WHERE company_id=%s AND {column}=%s",
-                               (move_to, company_id, row["name"]))
-            cursor.execute(f"DELETE FROM {table} WHERE company_id=%s AND {key}=%s", (company_id, row[key]))
-        return True
-    except DatabaseError:
-        return False
-
-
-# ---- warehouses and stock by location
-def get_warehouses(company_id):
-    return rows_of("warehouses", company_id, "name")
-
-
-def get_locations(company_id):
-    return rows_of("warehouse_locations", company_id, "warehouse_id, rack, shelf")
-
-
-def rename_warehouse(company_id, row, data):
-    data = {**data, "updated_by": actor()}
-    try:
-        with transaction() as cursor:
-            changes = ", ".join(f"{c}=%s" for c in data)
-            cursor.execute(f"UPDATE warehouses SET {changes} WHERE company_id=%s AND warehouse_id=%s",
-                           (*data.values(), company_id, row["warehouse_id"]))
-            if data["name"] != row["name"]:
-                cursor.execute("UPDATE products SET warehouse=%s WHERE company_id=%s AND warehouse=%s",
-                               (data["name"], company_id, row["name"]))
-        return True
-    except DatabaseError:
-        return False
-
-
-def stock_by_location(company_id):
-    """One line per product and warehouse.
-
-    Other warehouses are listed in warehouse_stock (by transfers, and by bills that chose them), so the
-    product's own warehouse holds whatever is not listed elsewhere."""
-    products = _fetch_all("SELECT * FROM products WHERE company_id=%s ORDER BY product_name", (company_id,))
-    warehouses = get_warehouses(company_id)
-    names = {w["warehouse_id"]: w["name"] for w in warehouses}
-    ids = {w["name"].lower(): w["warehouse_id"] for w in warehouses}
-    moved, held = {}, {}
-    for r in _fetch_all("SELECT * FROM warehouse_stock WHERE company_id=%s", (company_id,)):
-        moved.setdefault(r["product_id"], {})[r["warehouse_id"]] = float(r["quantity"])
-    for r in _fetch_all("SELECT * FROM stock_holds WHERE company_id=%s AND released=0", (company_id,)):
-        key = (r["product_id"], r["warehouse_id"], r["kind"])
-        held[key] = held.get(key, 0.0) + float(r["quantity"])
-    lines = []
-    for p in products:
-        pid, home = p["product_id"], ids.get((p.get("warehouse") or "").strip().lower(), 0)
-        places = {w: q for w, q in moved.get(pid, {}).items() if w != home}
-        places[home] = float(p["stock_quantity"] or 0) - sum(places.values())
-        for held_pid, wid, _ in held:
-            if held_pid == pid:
-                places.setdefault(wid, 0.0)
-        for wid, total in places.items():
-            if wid != home and not total and not any((pid, wid, k) in held for k in ("Damaged", "Reserved")):
-                continue
-            damaged, reserved = held.get((pid, wid, "Damaged"), 0.0), held.get((pid, wid, "Reserved"), 0.0)
-            name = names.get(wid) or (p.get("warehouse") if wid == home else None) or UNASSIGNED
-            lines.append({"product_id": pid, "product": p["product_name"], "warehouse_id": wid, "warehouse": name,
-                          "stock": round(total, 3), "damaged": damaged, "reserved": reserved,
-                          "available": round(total - damaged - reserved, 3), "unit": p["unit"] or "",
-                          "rate": float(p["purchase_price"] or 0), "active": p.get("is_active") != 0,
-                          "minimum": float(p["minimum_stock"] or 0), "home": wid == home})
-    return lines
-
-
-def _locked_stock(cursor, company_id, product_id, warehouse_id):
-    """(total, stock at this warehouse, available there, is the product's home). Locks the product."""
-    cursor.execute("SELECT stock_quantity, warehouse FROM products WHERE company_id=%s AND product_id=%s FOR UPDATE",
-                   (company_id, product_id))
-    product = cursor.fetchone()
-    if not product:
-        raise ValueError("Product not found.")
-    cursor.execute("""SELECT warehouse_id FROM warehouses WHERE company_id=%s AND LOWER(name)=LOWER(%s)""",
-                   (company_id, (product["warehouse"] or "").strip()))
-    row = cursor.fetchone()
-    home = row["warehouse_id"] if row else 0
-    total = qty(product["stock_quantity"])
-    cursor.execute("SELECT warehouse_id, quantity FROM warehouse_stock WHERE company_id=%s AND product_id=%s",
-                   (company_id, product_id))
-    others = {r["warehouse_id"]: qty(r["quantity"]) for r in cursor.fetchall() if r["warehouse_id"] != home}
-    here = total - sum(others.values()) if warehouse_id == home else others.get(warehouse_id, qty(0))
-    cursor.execute("""SELECT COALESCE(SUM(quantity),0) AS n FROM stock_holds
-                      WHERE company_id=%s AND product_id=%s AND warehouse_id=%s AND released=0""",
-                   (company_id, product_id, warehouse_id))
-    return total, here, here - qty(cursor.fetchone()["n"]), warehouse_id == home
-
-
-def _set_away(cursor, company_id, product_id, warehouse_id, amount):
-    cursor.execute("DELETE FROM warehouse_stock WHERE company_id=%s AND product_id=%s AND warehouse_id=%s",
-                   (company_id, product_id, warehouse_id))
-    if amount:
-        cursor.execute("""INSERT INTO warehouse_stock(company_id, product_id, warehouse_id, quantity, created_by)
-                          VALUES(%s,%s,%s,%s,%s)""", (company_id, product_id, warehouse_id, amount, actor()))
-
-
-def _log(cursor, company_id, product_id, warehouse_id, kind, amount, note, day):
-    cursor.execute("""INSERT INTO stock_movements(company_id, product_id, warehouse_id, kind, quantity, note,
-                      move_date, created_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
-                   (company_id, product_id, warehouse_id, kind, amount, note[:300], day, actor()))
-
-
-def _run(action):
-    """(saved, message) for a change that must happen all together."""
-    try:
-        with transaction(dictionary=True) as cursor:
-            return True, action(cursor)
-    except (ValueError, DatabaseError) as error:
-        return False, str(error)
-
-
-def adjust_stock(company_id, product_id, warehouse_id, change, reason, day):
-    """change is positive to add stock and negative to remove it."""
-    def action(cursor):
-        total, here, available, home = _locked_stock(cursor, company_id, product_id, warehouse_id)
-        amount = qty(change)
-        if not amount or (amount < 0 and -amount > available):
-            raise ValueError("There is not enough available stock at this warehouse.")
-        cursor.execute("""UPDATE products SET stock_quantity=%s, updated_by=%s
-                          WHERE company_id=%s AND product_id=%s""", (total + amount, actor(), company_id, product_id))
-        if not home:
-            _set_away(cursor, company_id, product_id, warehouse_id, here + amount)
-        _log(cursor, company_id, product_id, warehouse_id, "Adjustment", amount, reason, day)
-        return "Stock adjusted."
-    return _run(action)
-
-
-def add_hold(company_id, product_id, warehouse_id, kind, amount, note):
-    """Marks stock as Damaged or Reserved. It stays in stock but is not available."""
-    def action(cursor):
-        available = _locked_stock(cursor, company_id, product_id, warehouse_id)[2]
-        if not 0 < qty(amount) <= available:
-            raise ValueError("The quantity is more than the available stock here.")
-        cursor.execute("""INSERT INTO stock_holds(company_id, product_id, warehouse_id, kind, quantity, note,
-                          released, created_by) VALUES(%s,%s,%s,%s,%s,%s,0,%s)""",
-                       (company_id, product_id, warehouse_id, kind, qty(amount), note[:300], actor()))
-        return f"Stock marked as {kind.lower()}."
-    return _run(action)
-
-
-def release_hold(company_id, hold_id):
-    return update_row("stock_holds", "hold_id", company_id, hold_id, {"released": 1})
-
-
-def get_holds(company_id):
-    return _fetch_all("""SELECT h.*, p.product_name FROM stock_holds h JOIN products p ON p.product_id=h.product_id
-                         WHERE h.company_id=%s AND h.released=0 ORDER BY h.hold_id DESC""", (company_id,))
-
-
-def get_transfers(company_id):
-    return _fetch_all("""SELECT t.*, p.product_name, a.username AS asked_by, b.username AS answered_by
-                         FROM stock_transfers t JOIN products p ON p.product_id=t.product_id
-                         LEFT JOIN users a ON a.user_id=t.created_by LEFT JOIN users b ON b.user_id=t.updated_by
-                         WHERE t.company_id=%s ORDER BY t.transfer_id DESC""", (company_id,))
-
-
-def decide_transfer(company_id, transfer_id, approve, day):
-    """Stock moves only when a waiting request is approved."""
-    def action(cursor):
-        cursor.execute("""SELECT * FROM stock_transfers WHERE company_id=%s AND transfer_id=%s FOR UPDATE""",
-                       (company_id, transfer_id))
-        t = cursor.fetchone()
-        if not t or t["status"] != "Requested":
-            raise ValueError("This request has already been answered.")
-        if approve:
-            pid, amount = t["product_id"], qty(t["quantity"])
-            _, here, available, home = _locked_stock(cursor, company_id, pid, t["from_id"])
-            if amount > available:
-                raise ValueError("Not enough available stock at the source warehouse.")
-            _, there, _, to_home = _locked_stock(cursor, company_id, pid, t["to_id"])
-            if not home:
-                _set_away(cursor, company_id, pid, t["from_id"], here - amount)
-            if not to_home:
-                _set_away(cursor, company_id, pid, t["to_id"], there + amount)
-            _log(cursor, company_id, pid, t["from_id"], "Transfer out", -amount, f"Transfer #{transfer_id}", day)
-            _log(cursor, company_id, pid, t["to_id"], "Transfer in", amount, f"Transfer #{transfer_id}", day)
-        status = "Approved" if approve else "Rejected"
-        cursor.execute("""UPDATE stock_transfers SET status=%s, updated_by=%s
-                          WHERE company_id=%s AND transfer_id=%s""", (status, actor(), company_id, transfer_id))
-        return f"Transfer {status.lower()}."
-    return _run(action)
-
-
-def get_movements(company_id, start, end, product_id=None):
-    """Purchases, sales, returns, adjustments and transfers. A bill without a chosen warehouse belongs to the product's own."""
-    query = """SELECT m.day, m.product_id, p.product_name, p.warehouse AS home, m.warehouse_id, m.kind,
-                      m.reference, m.quantity FROM (
-                 SELECT company_id, product_id, purchase_date AS day, warehouse_id, 'Purchase' AS kind,
-                        bill_number AS reference, quantity FROM purchases
-                 UNION ALL SELECT company_id, product_id, sale_date, warehouse_id, 'Sale', bill_number, -quantity FROM sales
-                 UNION ALL SELECT company_id, product_id, return_date, warehouse_id,
-                        CASE WHEN kind='sale' THEN 'Sales return' ELSE 'Purchase return' END, bill_number,
-                        CASE WHEN kind='sale' THEN quantity ELSE -quantity END FROM returns
-                 UNION ALL SELECT company_id, product_id, move_date, warehouse_id, kind, note, quantity
-                        FROM stock_movements) m
-               JOIN products p ON p.product_id=m.product_id AND p.company_id=m.company_id
-               WHERE m.company_id=%s AND m.day BETWEEN %s AND %s"""
-    params = [company_id, start, end]
-    if product_id:
-        query += " AND m.product_id=%s"
-        params.append(product_id)
-    names = {w["warehouse_id"]: w["name"] for w in get_warehouses(company_id)}
-    rows = _fetch_all(query + " ORDER BY m.day DESC", params)
-    return [{"Date": str(r["day"]), "Product": r["product_name"], "Type": r["kind"], "Reference": r["reference"] or "-",
-             "Warehouse": (r["home"] if r["warehouse_id"] is None else names.get(r["warehouse_id"])) or UNASSIGNED,
-             "Quantity": float(r["quantity"])} for r in rows]
-
-
-# ---- batches, serial numbers and customer prices
-def get_batches(company_id):
-    return _fetch_all("""SELECT b.*, p.product_name, b.quantity - COALESCE((SELECT SUM(u.quantity)
-                         FROM batch_uses u WHERE u.company_id=b.company_id AND u.batch_id=b.batch_id), 0) AS remaining
-                         FROM product_batches b JOIN products p ON p.product_id=b.product_id
-                         WHERE b.company_id=%s ORDER BY b.expiry_date""", (company_id,))
-
-
-def add_batch(company_id, product_id, batch_no, expiry, amount):
-    return _execute_commit("""INSERT INTO product_batches(company_id, product_id, supplier_id, bill_number, batch_no,
-                              expiry_date, quantity, created_by) VALUES(%s,%s,0,'',%s,%s,%s,%s)""",
-                           (company_id, product_id, batch_no, expiry, qty(amount), actor()))
-
-
-def get_serials(company_id, product_id):
-    return _fetch_all("""SELECT serial_id, serial_no, status, bill_number, sale_bill FROM product_serials
-                         WHERE company_id=%s AND product_id=%s ORDER BY serial_id""", (company_id, product_id))
-
-
-def get_customer_prices(company_id, product_id):
-    return _fetch_all("""SELECT price_id, customer_name, customer_phone, price FROM customer_prices
-                         WHERE company_id=%s AND product_id=%s ORDER BY customer_name""", (company_id, product_id))
-
-# ---------- products, prices and suppliers ----------
-
-def record_prices(company_id):
-    """Add a row for every product whose price differs from its last saved row."""
-    query = """INSERT INTO price_history(company_id, product_id, purchase_price, selling_price, created_by)
-               SELECT p.company_id, p.product_id, p.purchase_price, p.selling_price, %s
-               FROM products p
-               LEFT JOIN price_history h ON h.history_id =
-                    (SELECT MAX(history_id) FROM price_history WHERE product_id = p.product_id)
-               WHERE p.company_id=%s AND (h.history_id IS NULL
-                     OR COALESCE(h.purchase_price, -1) <> COALESCE(p.purchase_price, -1)
-                     OR COALESCE(h.selling_price, -1) <> COALESCE(p.selling_price, -1))"""
-    return _execute_commit(query, (actor(), company_id))
-
-
-def get_price_history(company_id, product_id):
-    query = """SELECT purchase_price, selling_price, changed_date FROM price_history
-               WHERE company_id=%s AND product_id=%s ORDER BY history_id DESC"""
-    return _fetch_all(query, (company_id, product_id))
-
-
-def get_products(company_id, search=""):
-    query = """ SELECT * FROM products WHERE company_id=%s"""
+"""purchases_db: purchases_db, purchase_orders_db, suppliers_db in one file."""
+from database.billing_db import get_charges, return_factor, return_line
+from database.core_db import DatabaseError, _execute_commit, _fetch_all, _fetch_one, actor, transaction, product_label
+from utils.helpers import quantity as exact
+
+
+# ========== purchases_db ==========
+
+def purchase_exists(company_id, bill_number):
+    query = "SELECT purchase_id FROM purchases WHERE company_id=%s AND bill_number=%s LIMIT 1"
+    return _fetch_one(query, (company_id, bill_number))
+
+
+def get_purchase_orders(company_id, search=None):
+    """One row for each item. Used by Home and Reports."""
+    query = f"""SELECT p.purchase_id, p.bill_number, p.purchase_date, p.quantity, p.purchase_price,
+                      p.total_amount, d.company_name AS supplier_name, {product_label('pr')} AS product_name, p.created_at
+               FROM purchases p
+               LEFT JOIN suppliers d ON p.supplier_id = d.supplier_id
+               LEFT JOIN products pr ON p.product_id = pr.product_id
+               WHERE p.company_id=%s"""
     params = [company_id]
 
     if search:
-        query += """ AND product_name LIKE %s"""
-        params.append("%" + search + "%")
+        query += " AND (p.bill_number LIKE %s OR d.company_name LIKE %s OR pr.product_name LIKE %s)"
+        params.extend([f"%{search}%"] * 3)
 
-    query += """ ORDER BY product_name ASC, product_id ASC"""
-
-    return _fetch_all(query, params)
+    return _fetch_all(query + " ORDER BY p.purchase_id DESC", params)
 
 
-def get_product_by_id(product_id, company_id):
-    query = """SELECT * FROM products WHERE product_id=%s AND company_id=%s"""
-    return _fetch_one(query, (product_id, company_id))
+def get_bills(company_id):
+    """One row for each bill, with its total and the amount paid."""
+    query = """
+        SELECT b.supplier_id, d.company_name, b.bill_number, b.bill_date, b.total,
+               COALESCE(p.paid, 0) AS paid
+        FROM (SELECT supplier_id, bill_number, MAX(purchase_date) AS bill_date,
+                     SUM(total_amount) AS total, MAX(purchase_id) AS last_id
+              FROM purchases WHERE company_id=%s
+              GROUP BY supplier_id, bill_number) b
+        JOIN suppliers d ON d.supplier_id = b.supplier_id
+        LEFT JOIN (SELECT supplier_id, bill_number, SUM(amount) AS paid
+                   FROM purchase_payments WHERE company_id=%s
+                   GROUP BY supplier_id, bill_number) p
+               ON p.supplier_id = b.supplier_id AND p.bill_number = b.bill_number
+        ORDER BY b.bill_date DESC, b.last_id DESC"""
+    bills = _fetch_all(query, (company_id, company_id))
+    charges = get_charges(company_id, "purchase")
+    for bill in bills:
+        row = charges.get((bill["supplier_id"], bill["bill_number"]))
+        for field in ("delivery", "gst", "discount", "returned"):
+            bill[field] = float(row.get(field) or 0) if row else 0.0
+        bill["total"] = float(bill["total"]) + (float(row["extra"]) if row else 0)
+    return bills
 
 
-def add_product(company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, same_name_ok=False):
-    if not same_name_ok and product_exists(company_id, product_name):
-        return False
-
-    query = """INSERT INTO products(company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
-
-    product_id = _execute_commit(query, (company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description), fetch_lastrow=True)
-    if product_id:
-        record_prices(company_id)
-    return product_id
+def get_return_lines(company_id, kind, party_id, bill_number):
+    """Items of one bill, with the price used to value a return."""
+    table, price, party = (("purchases", "purchase_price", " AND t.supplier_id=%s") if kind == "purchase"
+                           else ("sales", "selling_price", ""))
+    query = f"""SELECT t.product_id, {product_label('pr')} AS product_name, SUM(t.quantity) AS quantity, SUM(t.quantity*t.{price})/SUM(t.quantity) AS price
+                FROM {table} t JOIN products pr ON pr.product_id=t.product_id
+                WHERE t.company_id=%s AND t.bill_number=%s{party} GROUP BY t.product_id, pr.product_id"""
+    return _fetch_all(query, [company_id, bill_number] + ([party_id] if party else []))
 
 
-def update_product(product_id, company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, same_name_ok=False):
-    query = """UPDATE products
-    SET product_name=%s, category=%s, brand=%s, unit=%s, purchase_price=%s, selling_price=%s, stock_quantity=%s, minimum_stock=%s, description=%s
-    WHERE product_id=%s AND company_id=%s
-    """
-
-    old = _fetch_one("SELECT stock_quantity FROM products WHERE product_id=%s AND company_id=%s",
-                     (product_id, company_id))
-    saved = _execute_commit(query, (product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, product_id, company_id))
-    if saved:
-        change = qty(stock_quantity) - qty(old["stock_quantity"] or 0) if old else 0
-        if change:     # logged so past stock levels can be worked out
-            _execute_commit("""INSERT INTO stock_movements(company_id, product_id, warehouse_id, kind, quantity,
-                               note, move_date, created_by) VALUES(%s,%s,0,'Adjustment',%s,'Product edit',%s,%s)""",
-                            (company_id, product_id, change, date.today(), actor()))
-        record_prices(company_id)
-    return saved
+def get_bill_items(company_id, supplier_id, bill_number):
+    query = """SELECT pr.product_name, pr.unit, pr.unit_quantity, pr.unit_measure, p.quantity, p.purchase_price, p.total_amount
+               FROM purchases p LEFT JOIN products pr ON pr.product_id = p.product_id
+               WHERE p.company_id=%s AND p.supplier_id=%s AND p.bill_number=%s"""
+    items = _fetch_all(query, (company_id, supplier_id, bill_number))
+    for item in items:
+        if item["unit_quantity"]:
+            item["product_name"] = f"{item['product_name']} ({float(item['unit_quantity']):g} {item['unit_measure'] or item['unit'] or ''})"
+    return items
 
 
-def delete_product(product_id, company_id):
-    query = """DELETE FROM products WHERE product_id=%s AND company_id=%s"""
-    return _execute_commit(query, (product_id, company_id))
+def get_supplied_product_ids(company_id, supplier_id):
+    """Products we have bought from this supplier before."""
+    query = "SELECT DISTINCT product_id FROM purchases WHERE company_id=%s AND supplier_id=%s"
+    return {row["product_id"] for row in _fetch_all(query, (company_id, supplier_id))}
 
 
-def get_low_stock_products(company_id):
-    query = """SELECT * FROM products
-    WHERE company_id=%s AND stock_quantity <= minimum_stock 
-    ORDER BY stock_quantity ASC"""
-
-    return _fetch_all(query, (company_id,))
+def get_payments(company_id, supplier_id, bill_number):
+    query = """SELECT payment_id, amount, paid_date, mode FROM purchase_payments
+               WHERE company_id=%s AND supplier_id=%s AND bill_number=%s ORDER BY payment_id"""
+    return _fetch_all(query, (company_id, supplier_id, bill_number))
 
 
-def product_is_used(company_id, product_id):
-    query = """SELECT 1 AS used FROM sales WHERE company_id=%s AND product_id=%s
-               UNION ALL
-               SELECT 1 FROM purchases WHERE company_id=%s AND product_id=%s
-               LIMIT 1"""
-    if _fetch_one(query, (company_id, product_id, company_id, product_id)) is not None:
-        return True
-
-    # a rough bill still waiting for goods also needs this product
-    query = """SELECT i.item_id FROM purchase_order_items i
-               JOIN purchase_orders o ON o.order_id = i.order_id
-               WHERE o.company_id=%s AND i.product_id=%s AND o.status='Waiting' LIMIT 1"""
-    return _fetch_one(query, (company_id, product_id)) is not None
+def delete_payment(company_id, payment_id):
+    """Remove a payment that was entered by mistake."""
+    query = "DELETE FROM purchase_payments WHERE company_id=%s AND payment_id=%s"
+    return _execute_commit(query, (company_id, payment_id))
 
 
-def stock_counts(company_id):
-    return _fetch_all("""SELECT COUNT(*) AS total,
-        SUM(is_active=1 AND stock_quantity>0 AND stock_quantity<=minimum_stock) AS low,
-        SUM(is_active=1 AND stock_quantity<=0) AS `empty`, SUM(is_active=1) AS active,
-        SUM(stock_quantity*purchase_price) AS value FROM products WHERE company_id=%s""", (company_id,))[0]
+
+def get_supplier_prices(company_id, product_id):
+    """Price paid to each company for one product, newest first."""
+    query = """SELECT s.company_name, p.purchase_price, p.purchase_date
+               FROM purchases p JOIN suppliers s ON s.supplier_id = p.supplier_id
+               WHERE p.company_id=%s AND p.product_id=%s ORDER BY p.purchase_id DESC"""
+    return _fetch_all(query, (company_id, product_id))
+
+def get_stock_movements(company_id, start, end):
+    """Stock in and out from bills and returns. Manual stock edits are not included."""
+    query = f"""SELECT m.day, {product_label('p')} AS product_name, m.kind, m.bill_number, m.qty_in, m.qty_out FROM (
+                 SELECT company_id, product_id, purchase_date AS day, 'Purchase' AS kind, bill_number,
+                        quantity AS qty_in, 0 AS qty_out FROM purchases
+                 UNION ALL SELECT company_id, product_id, sale_date, 'Sale', bill_number, 0, quantity FROM sales
+                 UNION ALL SELECT company_id, product_id, return_date,
+                        IF(kind='sale', 'Sales return', 'Purchase return'), bill_number,
+                        IF(kind='sale', quantity, 0), IF(kind='sale', 0, quantity) FROM returns) m
+               JOIN products p ON p.product_id=m.product_id AND p.company_id=m.company_id
+               WHERE m.company_id=%s AND DATE(m.day) BETWEEN %s AND %s ORDER BY m.day DESC"""
+    return _fetch_all(query, (company_id, start, end))
 
 
-def company_prices(company_id, product_id):
-    """Purchase prices from typed entries and from bills, newest first."""
-    query = """SELECT s.company_name, x.purchase_price, x.day FROM (
-                 SELECT supplier_id, purchase_price, price_date AS day FROM supplier_prices
-                 WHERE company_id=%s AND product_id=%s
-                 UNION ALL
-                 SELECT supplier_id, purchase_price, purchase_date AS day FROM purchases
-                 WHERE company_id=%s AND product_id=%s) x
-               JOIN suppliers s ON s.supplier_id = x.supplier_id WHERE x.purchase_price > 0 ORDER BY x.day DESC"""
-    return _fetch_all(query, (company_id, product_id, company_id, product_id))
+# ========== purchase_orders_db ==========
+# Rough bills: what we ask a supplier for, before the goods arrive.
 
-
-def save_product(company_id, product_id, data, company_prices, day):
-    """product_id None adds a new product. company_prices is [(supplier_id, price)].
-    Returns the product_id, or None if nothing was saved."""
+def create_order(company_id, supplier_id, order_date, items, expected=None, terms=(0, 0, 0), opening=False):
+    """Save a rough bill. terms is (discount %, GST %, delivery charges).
+    Returns its number, or None if it could not be saved."""
     try:
         with transaction() as cursor:
-            if product_id:
-                data = {**data, "updated_by": actor()}
-                changes = ", ".join(f"{column}=%s" for column in data)
-                cursor.execute(f"UPDATE products SET {changes} WHERE product_id=%s AND company_id=%s",
-                               (*data.values(), product_id, company_id))
-            else:
-                data = {"company_id": company_id, **data, "created_by": actor()}
-                cursor.execute(f"INSERT INTO products({', '.join(data)}) VALUES({', '.join(['%s'] * len(data))})",
-                               tuple(data.values()))
-                product_id = cursor.lastrowid
-            for supplier_id, price in company_prices:
-                cursor.execute("""INSERT INTO supplier_prices(company_id, product_id, supplier_id, purchase_price,
-                                  price_date, created_by) VALUES(%s,%s,%s,%s,%s,%s)""",
-                               (company_id, product_id, supplier_id, price, day, actor()))
-        record_prices(company_id)
-        return product_id
+            cursor.execute("""INSERT INTO purchase_orders(company_id, supplier_id, order_date, expected_date,
+                              discount_percent, gst_percent, delivery, created_by, is_opening)
+                              VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                           (company_id, supplier_id, order_date, expected, *terms, actor(), int(opening)))
+            order_id = cursor.lastrowid
+            for item in items:
+                cursor.execute("""INSERT INTO purchase_order_items(company_id, order_id, product_id, product_name,
+                                  unit, quantity, rate, created_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                               (company_id, order_id, item["product_id"], item["product_name"], item["unit"],
+                                item["quantity"], item.get("rate"), actor()))
+        return order_id
     except DatabaseError:
         return None
 
 
-def apply_updates(company_id, table):
-    """Blank cells are left unchanged. All rows are saved, or none."""
-    columns = {"new_purchase_price": ("purchase_price", money), "new_selling_price": ("selling_price", money),
-               "new_stock": ("stock_quantity", quantity)}
-    record_prices(company_id)
-    count = 0
-    with transaction() as cursor:
-        for line, row in enumerate(table.to_dict("records"), start=2):
-            changes = {}
-            for name, (column, convert) in columns.items():
-                text = str(row.get(name, "")).strip()
-                if text:
-                    try:
-                        changes[column] = convert(text)
-                        valid = changes[column] >= 0
-                    except (ValueError, ArithmeticError):
-                        valid = False
-                    if not valid:
-                        raise ValueError(f"Row {line}: {name} is not a valid number.")
-            if not changes:
-                continue
-            key = (int(row["product_id"]), company_id)
-            cursor.execute("""SELECT stock_quantity FROM products WHERE product_id=%s AND company_id=%s
-                              FOR UPDATE""", key)
-            old = cursor.fetchone()
-            if old is None:
-                raise ValueError(f"Row {line}: product not found.")
-            difference = changes.get("stock_quantity", quantity(old[0])) - quantity(old[0])
-            if difference:
-                cursor.execute("""INSERT INTO stock_movements(company_id, product_id, warehouse_id, kind, quantity,
-                                  note, move_date, created_by) SELECT company_id, product_id, COALESCE((SELECT
-                                  warehouse_id FROM warehouses w WHERE w.company_id=products.company_id
-                                  AND LOWER(w.name)=LOWER(products.warehouse)), 0), 'Adjustment', %s,
-                                  'Bulk update', %s, %s FROM products WHERE product_id=%s AND company_id=%s""",
-                               (difference, date.today(), actor(), *key))
-            sets = ", ".join(f"{column}=%s" for column in changes)
-            cursor.execute(f"UPDATE products SET {sets}, updated_by=%s WHERE product_id=%s AND company_id=%s",
-                           (*changes.values(), actor(), *key))
-            count += 1
-    record_prices(company_id)
-    return count
+def get_orders(company_id):
+    query = """SELECT o.order_id, o.supplier_id, o.order_date, o.status, o.bill_number, o.expected_date,
+                      o.discount_percent, o.gst_percent, o.delivery, o.is_opening, d.company_name, d.phone
+               FROM purchase_orders o JOIN suppliers d ON d.supplier_id = o.supplier_id
+               WHERE o.company_id=%s ORDER BY o.order_id DESC"""
+    return _fetch_all(query, (company_id,))
 
 
-def price_list(company_id):
-    return _fetch_all("""SELECT product_id, product_name, barcode, purchase_price, selling_price, stock_quantity
-                         FROM products WHERE company_id=%s""", (company_id,))
+def get_order_items(company_id, order_id):
+    query = f"""SELECT i.product_id, COALESCE({product_label('p')}, i.product_name) AS product_name, i.unit, i.quantity, i.received_quantity, i.rate
+               FROM purchase_order_items i JOIN purchase_orders o ON o.order_id = i.order_id
+               LEFT JOIN products p ON p.product_id = i.product_id AND p.company_id = o.company_id
+               WHERE o.company_id=%s AND o.order_id=%s ORDER BY i.item_id"""
+    return _fetch_all(query, (company_id, order_id))
 
 
-def packed_products(company_id):
-    return _fetch_all("""SELECT product_id, product_name, package_type, units_per_pack, unit FROM products
-                         WHERE company_id=%s AND units_per_pack > 0 ORDER BY product_name""", (company_id,))
+def close_order(company_id, order_id):
+    return _execute_commit("""UPDATE purchase_orders SET status='Received', updated_by=%s
+                              WHERE company_id=%s AND order_id=%s AND status='Waiting'""",
+                           (actor(), company_id, order_id))
 
 
-def products_by_category(company_id):
-    return _fetch_all("""SELECT category, sub_category, product_name, brand, unit, stock_quantity FROM products
-                         WHERE company_id=%s ORDER BY category, sub_category, product_name""", (company_id,))
+def cancel_order(company_id, order_id):
+    query = """UPDATE purchase_orders SET status='Cancelled', updated_by=%s
+               WHERE company_id=%s AND order_id=%s AND status='Waiting'"""
+    return _execute_commit(query, (actor(), company_id, order_id))
 
 
-def staff_names(company_id):
-    rows = _fetch_all("SELECT user_id, name, username FROM users WHERE company_id=%s AND role <> 'Admin'",
-                      (company_id,))
-    return {r["user_id"]: r["name"] or r["username"] for r in rows}
+def is_approved(company_id, order_id):
+    return bool(_fetch_all("SELECT order_id FROM purchase_approvals WHERE company_id=%s AND order_id=%s",
+                           (company_id, order_id)))
 
 
-def product_exists(company_id, product_name):
-    query = """SELECT product_id FROM products WHERE company_id=%s AND product_name=%s"""
-    return _fetch_one(query,(company_id, product_name))
+def approve_order(company_id, order_id):
+    query = """INSERT INTO purchase_approvals(order_id, company_id, approved_by)
+               SELECT order_id, company_id, %s FROM purchase_orders
+               WHERE company_id=%s AND order_id=%s AND status='Waiting'"""
+    return _execute_commit(query, (actor(), company_id, order_id))
 
 
-# ========== stock_db ==========
-# Warehouse, batch and serial number changes made by bills. Every function runs inside the
+# ========== suppliers_db ==========
+# Every query of the Suppliers page.
 
-def _one(cursor, query, params):
-    cursor.execute(query, params)
-    row = cursor.fetchone()
-    return row[0] if row else None
-
-
-def active_warehouses(company_id):
-    return _fetch_all("SELECT warehouse_id, name FROM warehouses WHERE company_id=%s AND is_active=1 ORDER BY name",
-                      (company_id,))
+def supplier_exists(company_id, company_name):
+    query = """SELECT supplier_id FROM suppliers WHERE company_id=%s AND company_name=%s"""
+    return _fetch_one(query, (company_id, company_name))
 
 
-# ---------- warehouses ----------
+def get_suppliers(company_id, search=None):
+    query = """SELECT * FROM suppliers WHERE company_id=%s"""
 
-def home_of(cursor, company_id, product_id):
-    """The product's own warehouse, or 0 when it has none."""
-    return _one(cursor, """SELECT w.warehouse_id FROM products p JOIN warehouses w ON w.company_id=p.company_id
-                           AND LOWER(w.name)=LOWER(TRIM(p.warehouse))
-                           WHERE p.company_id=%s AND p.product_id=%s""", (company_id, product_id)) or 0
+    params = [company_id]
+
+    if search:
+        query += """ AND (company_name LIKE %s OR supplier_name LIKE %s OR email LIKE %s OR phone LIKE %s)"""
+        like_search = f"%{search}%"
+
+        params.extend([like_search, like_search, like_search, like_search])
+
+    query += """ ORDER BY company_name ASC"""
+    return _fetch_all(query, params)
 
 
-def away(cursor, company_id, product_id, warehouse_id):
-    """The warehouse to save on a bill line: None means the product's own warehouse."""
-    if warehouse_id is None or warehouse_id == home_of(cursor, company_id, product_id):
+def save_supplier(company_id, data, supplier_id=None):
+    """Adds a supplier, or updates it when supplier_id is given."""
+    existing = supplier_exists(company_id, data["company_name"])
+    if existing and existing["supplier_id"] != supplier_id:
+        return False
+
+    if supplier_id:
+        data = {**data, "updated_by": actor()}
+        changes = ", ".join(f"{column}=%s" for column in data)
+        return _execute_commit(f"UPDATE suppliers SET {changes} WHERE supplier_id=%s AND company_id=%s",
+                               (*data.values(), supplier_id, company_id))
+
+    data = {**data, "created_by": actor()}
+    columns = ", ".join(["company_id", *data])
+    places = ", ".join(["%s"] * (len(data) + 1))
+    return _execute_commit(f"INSERT INTO suppliers({columns}) VALUES({places})", (company_id, *data.values()))
+
+
+def search_suppliers(company_id, text):
+    return _fetch_all("""SELECT company_name, supplier_name, phone FROM suppliers
+                         WHERE company_id=%s AND company_name LIKE %s LIMIT 20""", (company_id, f"%{text}%"))
+
+
+def supplier_purchases(company_id, supplier_id):
+    return _fetch_all(f"""SELECT t.purchase_date, t.bill_number, {product_label('p')} AS product_name, t.quantity, t.purchase_price,
+                                t.total_amount
+                         FROM purchases t LEFT JOIN products p ON p.product_id=t.product_id
+                         WHERE t.company_id=%s AND t.supplier_id=%s ORDER BY t.purchase_date DESC""",
+                      (company_id, supplier_id))
+
+
+def supplier_payments(company_id, supplier_id):
+    return _fetch_all("""SELECT paid_date, bill_number, mode, amount FROM purchase_payments
+                         WHERE company_id=%s AND supplier_id=%s ORDER BY paid_date DESC""",
+                      (company_id, supplier_id))
+
+
+def supplier_returns(company_id, supplier_id):
+    return _fetch_all(f"""SELECT r.return_id, r.return_date, r.bill_number, {product_label('p')} AS product_name, r.quantity, r.amount,
+                                r.reason
+                         FROM returns r LEFT JOIN products p ON p.product_id=r.product_id
+                         WHERE r.company_id=%s AND r.kind='purchase' AND r.party_id=%s
+                         ORDER BY r.return_id DESC""", (company_id, supplier_id))
+
+
+def supplier_price_history(company_id, supplier_id):
+    return _fetch_all(f"""SELECT x.day, {product_label('p')} AS product_name, x.purchase_price FROM (
+                             SELECT product_id, purchase_price, price_date AS day FROM supplier_prices
+                             WHERE company_id=%s AND supplier_id=%s
+                             UNION ALL
+                             SELECT product_id, purchase_price, purchase_date FROM purchases
+                             WHERE company_id=%s AND supplier_id=%s) x
+                         JOIN products p ON p.product_id=x.product_id
+                         WHERE x.purchase_price > 0 ORDER BY x.day DESC""",
+                      (company_id, supplier_id, company_id, supplier_id))
+
+
+# ========== purchase return slips ==========
+# Made, tracked, then received or cancelled.
+
+def get_slips(company_id):
+    return _fetch_all("""SELECT r.*, s.company_name, s.phone FROM purchase_return_slips r
+                         JOIN suppliers s ON s.supplier_id=r.supplier_id
+                         WHERE r.company_id=%s ORDER BY r.slip_id DESC""", (company_id,))
+
+
+def get_slip_items(company_id, slip_id):
+    return _fetch_all(f"""SELECT i.item_id, i.slip_id, i.product_id, i.quantity, i.reason,
+                                 COALESCE({product_label('p')}, i.product_name) AS product_name
+                          FROM purchase_return_items i
+                          LEFT JOIN products p ON p.product_id=i.product_id AND p.company_id=i.company_id
+                          WHERE i.company_id=%s AND i.slip_id=%s ORDER BY i.item_id""", (company_id, slip_id))
+
+
+def returnable(company_id, supplier_id, bill_number):
+    """Bill items with 'left': billed, minus already returned, minus waiting on another slip."""
+    used = _fetch_all("""SELECT product_id, quantity FROM returns
+                         WHERE company_id=%s AND kind='purchase' AND party_id=%s AND bill_number=%s
+                         UNION ALL SELECT i.product_id, i.quantity FROM purchase_return_items i
+                         JOIN purchase_return_slips r ON r.slip_id=i.slip_id
+                         WHERE r.company_id=%s AND r.supplier_id=%s AND r.bill_number=%s AND r.status='Waiting'""",
+                      (company_id, supplier_id, bill_number) * 2)
+    lines = get_return_lines(company_id, "purchase", supplier_id, bill_number)
+    for line in lines:
+        line["left"] = float(line["quantity"]) - sum(float(u["quantity"]) for u in used
+                                                     if u["product_id"] == line["product_id"])
+    return lines
+
+
+def create_slip(company_id, supplier_id, bill_number, day, items):
+    """Returns the slip number, or None if it could not be saved. Stock is not changed."""
+    try:
+        with transaction() as cursor:
+            cursor.execute("""INSERT INTO purchase_return_slips(company_id, supplier_id, bill_number, slip_date,
+                              created_by) VALUES(%s,%s,%s,%s,%s)""",
+                           (company_id, supplier_id, bill_number, day, actor()))
+            slip_id = cursor.lastrowid
+            for item in items:
+                cursor.execute("""INSERT INTO purchase_return_items(company_id, slip_id, product_id, product_name,
+                                  quantity, reason) VALUES(%s,%s,%s,%s,%s,%s)""",
+                               (company_id, slip_id, item["product_id"], item["product_name"], item["quantity"],
+                                item["reason"]))
+        return slip_id
+    except DatabaseError:
         return None
-    return warehouse_id
 
 
-def available_at(cursor, company_id, product_id, warehouse_id):
-    """Stock at one warehouse (None: the product's own) less what is damaged or reserved there."""
-    home = home_of(cursor, company_id, product_id)
-    place = home if warehouse_id is None else warehouse_id
-    cursor.execute("SELECT warehouse_id, quantity FROM warehouse_stock WHERE company_id=%s AND product_id=%s",
-                   (company_id, product_id))
-    others = {w: quantity(n) for w, n in cursor.fetchall() if w != home}
-    if place == home:
-        total = quantity(_one(cursor, "SELECT stock_quantity FROM products WHERE company_id=%s AND product_id=%s",
-                              (company_id, product_id)))
-        here = total - sum(others.values())
-    else:
-        here = others.get(place, quantity(0))
-    held = _one(cursor, """SELECT COALESCE(SUM(quantity),0) FROM stock_holds
-                           WHERE company_id=%s AND product_id=%s AND warehouse_id=%s AND released=0""",
-                (company_id, product_id, place))
-    return here - quantity(held)
+def cancel_slip(company_id, slip_id):
+    return _execute_commit("""UPDATE purchase_return_slips SET status='Cancelled', updated_by=%s
+                              WHERE company_id=%s AND slip_id=%s AND status='Waiting'""",
+                           (actor(), company_id, slip_id))
 
 
-def shift(cursor, company_id, product_id, warehouse_id, change):
-    """Adds change to a warehouse that is not the product's own. The caller changes the total stock;
-    the product's own warehouse holds whatever is not listed elsewhere."""
-    if warehouse_id is None or warehouse_id == home_of(cursor, company_id, product_id):
-        return
-    key = (company_id, product_id, warehouse_id)
-    where = "WHERE company_id=%s AND product_id=%s AND warehouse_id=%s"
-    total = quantity(_one(cursor, f"SELECT quantity FROM warehouse_stock {where}", key)) + quantity(change)
-    cursor.execute(f"DELETE FROM warehouse_stock {where}", key)
-    if total:
-        cursor.execute("""INSERT INTO warehouse_stock(company_id, product_id, warehouse_id, quantity, created_by)
-                          VALUES(%s,%s,%s,%s,%s)""", (*key, total, actor()))
-
-
-# ---------- batches ----------
-
-_BATCHES = """SELECT b.batch_id, b.batch_no, b.expiry_date, b.supplier_id, b.bill_number,
-              b.quantity - COALESCE((SELECT SUM(u.quantity) FROM batch_uses u
-                  WHERE u.company_id=b.company_id AND u.batch_id=b.batch_id), 0) AS remaining
-              FROM product_batches b WHERE b.company_id=%s AND b.product_id=%s
-              ORDER BY CASE WHEN b.expiry_date IS NULL THEN 1 ELSE 0 END, b.expiry_date, b.batch_id"""
-
-
-def open_batches(company_id, product_id):
-    """Batches with stock left, the earliest expiry first."""
-    return [r for r in _fetch_all(_BATCHES, (company_id, product_id)) if r["remaining"] > 0]
-
-
-def _batches(cursor, company_id, product_id):
-    cursor.execute(_BATCHES, (company_id, product_id))
-    names = ("batch_id", "batch_no", "expiry_date", "supplier_id", "bill_number", "remaining")
-    return [dict(zip(names, row)) for row in cursor.fetchall()]
-
-
-def _use(cursor, company_id, batch_id, product_id, kind, bill_number, amount):
-    cursor.execute("""INSERT INTO batch_uses(company_id, batch_id, product_id, kind, bill_number, quantity,
-                      created_by) VALUES(%s,%s,%s,%s,%s,%s,%s)""",
-                   (company_id, batch_id, product_id, kind, bill_number, amount, actor()))
-
-
-def sell_batches(cursor, company_id, product_id, bill_number, amount, day, chosen=None):
-    """Takes from the chosen batch, otherwise from unexpired batches with the earliest expiry first.
-    Stock that was never put in a batch is sold without one."""
-    left = quantity(amount)
-    rows = _batches(cursor, company_id, product_id)
-    if chosen:
-        row = next((r for r in rows if r["batch_id"] == chosen), None)
-        if row is None or quantity(row["remaining"]) < left:
-            have = show_quantity(row["remaining"]) if row else 0
-            raise ValueError(f"The chosen batch has only {have} left.")
-        if row["expiry_date"] and str(row["expiry_date"]) < str(day):
-            raise ValueError("The chosen batch has expired.")
-        rows = [row]
-    for row in rows:
-        if row["expiry_date"] and str(row["expiry_date"]) < str(day):
-            continue
-        part = min(left, quantity(row["remaining"]))
-        if part > 0:
-            _use(cursor, company_id, row["batch_id"], product_id, "sale", bill_number, part)
-            left -= part
-
-
-def restore_batches(cursor, company_id, product_id, bill_number, amount):
-    """A customer return puts stock back into the batches it was sold from."""
-    cursor.execute("""SELECT use_id, quantity FROM batch_uses WHERE company_id=%s AND product_id=%s
-                      AND kind='sale' AND bill_number=%s ORDER BY use_id DESC""",
-                   (company_id, product_id, bill_number))
-    left = quantity(amount)
-    for use_id, used in cursor.fetchall():
-        part = min(left, quantity(used))
-        if part > 0:
-            cursor.execute("UPDATE batch_uses SET quantity=quantity-%s WHERE company_id=%s AND use_id=%s",
-                           (part, company_id, use_id))
-            left -= part
-
-
-def return_batches(cursor, company_id, product_id, supplier_id, bill_number, amount):
-    """A return to the supplier takes stock out of that bill's batches."""
-    left = quantity(amount)
-    for row in _batches(cursor, company_id, product_id):
-        part = min(left, quantity(row["remaining"]))
-        if row["supplier_id"] == supplier_id and row["bill_number"] == bill_number and part > 0:
-            _use(cursor, company_id, row["batch_id"], product_id, "purchase", bill_number, part)
-            left -= part
-
-
-# ---------- serial numbers ----------
-
-def stock_serials(company_id, product_id):
-    rows = _fetch_all("""SELECT serial_no FROM product_serials WHERE company_id=%s AND product_id=%s
-                         AND status='In stock' ORDER BY serial_id""", (company_id, product_id))
-    return [r["serial_no"] for r in rows]
-
-
-def serials_needed(amount, unserialised):
-    """How many serial numbers must be picked when some units may not have one."""
-    return max(int(quantity(amount) - max(quantity(unserialised), 0)), 0)
-
-
-def sell_serials(cursor, company_id, product_id, name, bill_number, amount, stock_before, serials):
-    cursor.execute("SELECT track_serial FROM products WHERE company_id=%s AND product_id=%s",
-                   (company_id, product_id))
-    tracked = cursor.fetchone()[0]
-    have = _one(cursor, """SELECT COUNT(*) FROM product_serials WHERE company_id=%s AND product_id=%s
-                           AND status='In stock'""", (company_id, product_id))
-    required = serials_needed(amount, quantity(stock_before) - have) if tracked else 0
-    if not required <= len(serials) <= quantity(amount):
-        raise ValueError(f"Choose {required} to {show_quantity(amount)} serial numbers for {name}.")
-    for number in serials:
-        cursor.execute("""UPDATE product_serials SET status='Sold', sale_bill=%s, updated_by=%s
-                          WHERE company_id=%s AND product_id=%s AND serial_no=%s AND status='In stock'""",
-                       (bill_number, actor(), company_id, product_id, number))
-        if cursor.rowcount != 1:
-            raise ValueError(f"Serial number {number} is no longer in stock.")
-
-
-def receive_serials(cursor, company_id, product_id, supplier_id, bill_number, serials):
-    for number in serials:
-        if _one(cursor, """SELECT serial_id FROM product_serials
-                           WHERE company_id=%s AND product_id=%s AND serial_no=%s""",
-                (company_id, product_id, number)):
-            raise ValueError(f"Serial number {number} is already saved.")
-        cursor.execute("""INSERT INTO product_serials(company_id, product_id, serial_no, status, supplier_id,
-                          bill_number, created_by) VALUES(%s,%s,%s,'In stock',%s,%s,%s)""",
-                       (company_id, product_id, number, supplier_id, bill_number, actor()))
-
-
-def bill_serials(company_id, kind, supplier_id, product_id, bill_number):
-    """Serial numbers that can still be returned on this bill."""
-    if kind == "sale":
-        rows = _fetch_all("""SELECT serial_no FROM product_serials WHERE company_id=%s AND product_id=%s
-                             AND sale_bill=%s AND status='Sold' ORDER BY serial_id""",
-                          (company_id, product_id, bill_number))
-    else:
-        rows = _fetch_all("""SELECT serial_no FROM product_serials WHERE company_id=%s AND product_id=%s
-                             AND supplier_id=%s AND bill_number=%s AND status='In stock' ORDER BY serial_id""",
-                          (company_id, product_id, supplier_id, bill_number))
-    return [r["serial_no"] for r in rows]
-
-
-def return_serials(cursor, company_id, kind, supplier_id, product_id, bill_number, count, left, serials, reason):
-    """left is what could still be returned from the bill before this return."""
-    if kind == "sale":
-        query = """SELECT serial_no, status FROM product_serials WHERE company_id=%s AND product_id=%s
-                   AND sale_bill=%s AND status='Sold'"""
-        cursor.execute(query, (company_id, product_id, bill_number))
-        status = "Damaged" if reason in ("Damaged", "Expired") else "In stock"
-    else:
-        query = """SELECT serial_no, status FROM product_serials WHERE company_id=%s AND product_id=%s
-                   AND supplier_id=%s AND bill_number=%s AND status<>'Returned'"""
-        cursor.execute(query, (company_id, product_id, supplier_id, bill_number))
-        status = "Returned"
-    rows = cursor.fetchall()
-    usable = {n for n, state in rows if state == ("Sold" if kind == "sale" else "In stock")}
-    required = min(serials_needed(count, quantity(left) - len(rows)), len(usable))
-    if not required <= len(serials) <= count or not set(serials) <= usable:
-        raise ValueError(f"Choose {required} to {show_quantity(count)} serial numbers from this bill.")
-    for number in serials:
-        cursor.execute("""UPDATE product_serials SET status=%s, updated_by=%s
-                          WHERE company_id=%s AND product_id=%s AND serial_no=%s""",
-                       (status, actor(), company_id, product_id, number))
-
-
-# ========== product_details_db ==========
-# Product links with suppliers.
-
-def get_bought_pairs(company_id):
-    query = """SELECT supplier_id, product_id FROM purchases WHERE company_id=%s
-               UNION SELECT supplier_id, product_id FROM supplier_prices WHERE company_id=%s"""
-    return {(row["supplier_id"], row["product_id"]) for row in _fetch_all(query, (company_id, company_id))}
+def receive_slip(company_id, slip, credit_note, day, lines):
+    """lines: [{item_id, product_id, quantity, price, reason, serials}]. Everything is saved together,
+    or nothing is. Returns (saved, message)."""
+    supplier_id, number = slip["supplier_id"], slip["bill_number"]
+    factor = return_factor(company_id, "purchase", supplier_id, number)
+    try:
+        with transaction() as cursor:
+            cursor.execute("""SELECT status FROM purchase_return_slips
+                              WHERE company_id=%s AND slip_id=%s FOR UPDATE""", (company_id, slip["slip_id"]))
+            row = cursor.fetchone()
+            if row is None or row[0] != "Waiting":
+                raise ValueError("This return is already received or cancelled.")
+            for line in lines:
+                return_line(cursor, company_id, "purchase", supplier_id, number, line["product_id"],
+                            line["quantity"], line["price"], factor, line["reason"], day, line.get("serials", ()))
+                cursor.execute("""UPDATE purchase_return_items SET received_quantity=%s
+                                  WHERE company_id=%s AND item_id=%s""",
+                               (exact(line["quantity"]), company_id, line["item_id"]))
+            cursor.execute("""UPDATE purchase_return_slips SET status='Received', credit_note=%s, received_date=%s,
+                              updated_by=%s WHERE company_id=%s AND slip_id=%s""",
+                           (credit_note, day, actor(), company_id, slip["slip_id"]))
+        return True, "Return received."
+    except (ValueError, DatabaseError) as error:
+        return False, str(error)

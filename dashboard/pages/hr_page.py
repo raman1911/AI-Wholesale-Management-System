@@ -10,7 +10,7 @@ from database import hr_db as hr
 from database.users_db import get_company_details
 from utils.dashboard_charts import header, statement_pdf
 from utils.documents import download_row
-from utils.ui import modes
+from utils.ui import list_view, modes
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -63,7 +63,11 @@ def attendance_tab(company_id):
     if st.button("Save attendance", type="primary"):
         rows = [(p["user_id"], r.Status, r.In or None, r.Out or None, r.Note or None)
                 for p, r in zip(people, edited.itertuples(index=False)) if pd.notna(r.Status) and r.Status]
-        if not rows:
+        early = [p["name"] for p, r in zip(people, edited.itertuples(index=False))
+                 if r.In and r.Out and r.Out < r.In]
+        if early:
+            st.warning("Out time is before In time for: " + ", ".join(early))
+        elif not rows:
             st.warning("Choose a status for at least one employee.")
         else:
             hr.save_attendance(company_id, day, rows)
@@ -80,8 +84,7 @@ def leave_table(rows, key):
     if table.empty:
         st.info("No leave requests.")
         return
-    st.dataframe(table, hide_index=True)
-    download_row(table, "leave_requests", "Leave requests", key)
+    list_view(table, f"leave_{key}", "leave_requests", "Leave requests")
 
 
 def apply_form(company_id, user_id, key):
@@ -156,12 +159,14 @@ def payroll_tab(company_id):
             if float(p["salary"] or 0) <= 0 or (p["joining_date"] and p["joining_date"] > end):
                 continue
             slip = old.get(p["user_id"], {})
+            if slip.get("status") == "Paid":     # a paid salary is never recalculated
+                continue
             hr.save_slip(company_id, p["user_id"], month, p["salary"],
                          hr.unpaid_days(company_id, p["user_id"], month),
                          slip.get("allowance", 0), slip.get("deduction", 0))
             made += 1
         if not made:
-            st.warning("No active employee has a salary for this month.")
+            st.warning("There are no unpaid salary records to create or recalculate.")
     slips = hr.payroll(company_id, month)
     if not slips:
         st.info("No salary records for this month yet.")
@@ -169,8 +174,7 @@ def payroll_tab(company_id):
     table = pd.DataFrame([{"Employee": s["name"], "Basic": float(s["basic"]), "Unpaid days": float(s["unpaid_days"]),
                            "Allowance": float(s["allowance"]), "Deduction": float(s["deduction"]),
                            "Net": float(s["net"]), "Status": s["status"], "Paid on": s["paid_date"]} for s in slips])
-    st.dataframe(table, hide_index=True)
-    download_row(table, f"payroll_{month}", f"Payroll {month}", "payroll")
+    list_view(table, "payroll", f"payroll_{month}", f"Payroll {month}")
 
     ids = {s["payroll_id"]: s for s in slips}
     chosen = ids[st.selectbox("Salary record", list(ids), format_func=lambda i: ids[i]["name"])]

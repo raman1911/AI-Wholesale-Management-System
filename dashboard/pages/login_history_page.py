@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 import streamlit as st
-from utils.ui import list_controls
+from utils.ui import list_view, list_controls
 
 from database.users_db import full_history
 from utils.dashboard_charts import header, kpi_cards
@@ -15,9 +15,7 @@ def show(rows, name):
         st.info("Nothing to show for these filters.")
         return
     frame = pd.DataFrame(rows)
-    order, _, _ = list_controls(frame, f"login_{name}", name, f"Login history: {name}", search=True)
-    if order:
-        st.dataframe(frame.iloc[order], hide_index=True, width="stretch")
+    list_view(frame, f"login_{name}", name, f"Login history: {name}")
 
 
 def login_history_page(company_id):
@@ -39,14 +37,15 @@ def login_history_page(company_id):
     alerts = [r for r in suspicious(events) if keep(r["Time"], r["User"])]
     failed = [e for e in shown if e["event"] in ("Wrong password", "Account locked")]
     locks = [e for e in shown if e["event"] == "Account locked"]
-    kpi_cards([("Logins", sum(e["event"] == "Login" for e in shown)), ("Failed attempts", len(failed)),
-               ("Lockouts", len(locks)), ("Suspicious", len(alerts))])
 
     def activity(rows):
         return [{"Time": e["created_at"], "User": e["username"], "Status": e["event"],
                  "Device": e["device"] or "", "IP": e["ip"] or ""} for e in reversed(rows)]
 
-    tabs = st.tabs(["Sessions", "Activity", "Failed attempts", "Lockouts", "Suspicious"])
+    overview, *tabs = st.tabs(["Overview", "Sessions", "Activity", "Failed attempts", "Lockouts", "Suspicious"])
+    with overview:
+        kpi_cards([("Logins", sum(e["event"] == "Login" for e in shown)), ("Failed attempts", len(failed)),
+                   ("Lockouts", len(locks)), ("Suspicious", len(alerts))])
     with tabs[0]:
         show([s for s in reversed(sessions(events)) if keep(s["Login"], s["User"])], "sessions")
     for tab, rows, name in ((tabs[1], shown, "activity"), (tabs[2], failed, "failed"), (tabs[3], locks, "lockouts")):

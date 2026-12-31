@@ -31,10 +31,10 @@ def backup_page(company_id):
 
     files = cb.list_backups(company_id)
     size = sum(f.stat().st_size for f in files) / 1e6
-    kpi_cards([("Last backup", f"{datetime.fromtimestamp(files[0].stat().st_mtime):%d %b %H:%M}" if files else "Never"),
-               ("Available backups", len(files)), ("Storage used", f"{size:.1f} MB")])
-
-    saved, retention, restore = st.tabs(["Backups", "Retention", "Restore"])
+    overview, saved, retention, restore = st.tabs(["Overview", "Backups", "Retention", "Restore"])
+    with overview:
+        kpi_cards([("Last backup", f"{datetime.fromtimestamp(files[0].stat().st_mtime):%d %b %H:%M}" if files else "Never"),
+                   ("Available backups", len(files)), ("Storage used", f"{size:.1f} MB")])
     with saved:
         if not files:
             st.info("No backups yet.")
@@ -44,7 +44,7 @@ def backup_page(company_id):
                                        for f in files]), hide_index=True)
             chosen = st.selectbox("Backup to download", files, format_func=lambda f: f.name)
             st.download_button("⬇️ Download backup", chosen.read_bytes(), chosen.name, "application/zip",
-                               on_click="ignore")
+                               on_click="ignore", width="stretch")
             st.caption("The file holds business data and password hashes. Do not share it or put it on GitHub.")
     with retention:
         keep = st.number_input("Keep the newest backups (older ones are deleted)", min_value=1, max_value=100,

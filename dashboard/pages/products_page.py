@@ -4,18 +4,18 @@ import pandas as pd
 from utils.helpers import RATES
 from utils.ui import can
 import streamlit as st
-from utils.ui import list_controls
+from dashboard.pages.warehouse_page import export_row
 from database.products_db import get_products, product_is_used
 from database.products_db import save_product
 from database.products_db import record_prices, get_price_history
 from database.purchases_db import get_suppliers
 import json
-from utils.rules import sellers, size, label, size_problem, find_duplicate, identity, active as only_active
+from utils.rules import sellers, size, label, size_problem, find_duplicate, identity, sized_names, clean, active as only_active
 from utils.ui import find_changes, save_history, show_history, status_form
 from datetime import date
 from database.products_db import company_prices
 from utils.dashboard_charts import header
-from utils.dashboard_charts import kpi_cards
+from utils.dashboard_charts import kpi_cards, top_bar
 from database.products_db import stock_counts
 from database.core_db import DatabaseError
 from utils.helpers import quantity
@@ -29,7 +29,7 @@ from reportlab.pdfgen import canvas
 from io import BytesIO
 
 PACKAGES = ["Packet", "Bag", "Box", "Bottle", "Carton", "Tin", "Loose"]
-UNITS = ["kg", "g", "l", "ml", "pcs", "dozen"]
+UNITS = ["kg", "g", "l", "ml", "pcs", "dozen"]      # the usual measures; new ones can be typed
 TAX_PRICING = ["Tax included", "Tax extra"]
 INACTIVE_REASONS = ["Discontinued", "Not selling", "Damaged or recalled", "No supplier", "Seasonal"]
 ACTIVE_REASONS = ["Back on sale", "Supplier available", "New season", "Marked inactive by mistake"]
@@ -44,73 +44,38 @@ def supplier_names(found):
     return ", ".join(d["company_name"] for d in found) or "-"
 
 
-def stock_ledger(company_id):
-    with st.expander("Stock movement ledger"):
-        today = date.today()
-        period = st.date_input("Period", (today - timedelta(days=30), today), key="ledger_period")
-        if len(period) != 2:
-            return
-        rows = inv.get_movements(company_id, *period)
-        if not rows:
-            st.info("No stock movements in this period.")
-            return
-        table = pd.DataFrame(rows)
-        st.caption("Purchases, sales, returns, adjustments and transfers. + is stock in, − is stock out.")
-        st.dataframe(table, hide_index=True)
-        st.download_button("Download CSV", table.to_csv(index=False), "stock_ledger.csv", "text/csv")
-
-
-def charts(products):
-    status, value = {"In stock": 0, "Low stock": 0, "Out of stock": 0}, {}
-    for p in products:
-        status[stock_level(p)] = status.get(stock_level(p), 0) + 1
-        name = p["category"] or "Uncategorised"
-        value[name] = value.get(name, 0) + float(p["stock_quantity"] or 0) * float(p["purchase_price"] or 0)
-    left, right = st.columns([2, 1])
-    bar(left.container(border=True), "Stock value by category (₹)", top(value))
-    bar(right.container(border=True), "Stock status", status, [GREEN, AMBER, RED])
-
-
 def catalogue(company_id, shown, free, found, can_edit, can_status):
-    """Product table on the left, details and actions of the picked row on the right."""
-    left, right = st.columns([3, 1])
-    with left:
-        order, _, token = list_controls(export_table(shown, free), "products", "products", "Products")
-        shown = [shown[i] for i in order]
-        rows = [{"SKU": p.get("product_code") or f"PRD{p['product_id']:04d}", "Name": p["product_name"],
-                 "Category": p["category"] or "-", "Stock": float(p["stock_quantity"] or 0),
-                 "Unit": p.get("unit") or "-", "Price": float(p["selling_price"] or 0),
-                 "Status": "Inactive" if p.get("is_active") == 0 else stock_level(p)} for p in shown]
-        event = st.dataframe(rows, hide_index=True, width="stretch", on_select="rerun",
-                             selection_mode="single-row", key=f"product_table_{token}",
-                             column_config={"Price": st.column_config.NumberColumn("Price (₹)", format="%.2f")})
-    picked = [i for i in event.selection.rows if i < len(shown)]
-    with right, card("Product panel"):
-        if not picked:
-            st.caption("Select a row in the table to view or edit a product.")
-            return
-        p = shown[picked[0]]
-        key = p["product_id"]
-        st.subheader(p["product_name"], anchor=False)
-        st.write(f"Brand: {p['brand'] or '-'}")
-        st.write(f"Available: {free.get(key, p['stock_quantity']):g} {p.get('unit') or ''}")
-        st.write("Suppliers: " + (", ".join(d["company_name"] for d in found[key]) or "-"))
-        if st.button("👁️ View", width="stretch"):
-            view_popup(p, can_edit and p.get("is_active") != 0, found[key])
-        if can_edit and p.get("is_active") != 0 and st.button("✏️ Edit", width="stretch"):
+    """One row per product with its actions, then the export buttons."""
+    widths = [1, 1.8, 1.3, 1.2, 0.8, 0.7, 1, 1.1, 3]
+    rows = [{"Code": code_of(p), "Product": label(p), "Category": p["category"] or "-",
+             "Brand": p["brand"] or "-", "Stock": f"{float(p['stock_quantity'] or 0):g}", "Unit": p.get("unit") or "-",
+             "Price": f"₹{float(p['selling_price'] or 0):,.2f}",
+             "Status": "Inactive" if p.get("is_active") == 0 else stock_level(p)} for p in shown]
+    for cell, title in zip(st.columns(widths), [*rows[0], "Action"]):
+        cell.markdown(f"**{title}**")
+    for p, row in zip(shown, rows):
+        key, active = p["product_id"], p.get("is_active") != 0
+        cells = st.columns(widths, vertical_alignment="center")
+        for cell, value in zip(cells, row.values()):
+            cell.write(value)
+        view, edit, change = cells[-1].columns([1, 1, 1.6])
+        if view.button("View", key=f"view_{key}"):
+            view_popup(p, can_edit and active, found[key])
+        if can_edit and active and edit.button("Edit", key=f"edit_{key}"):
             st.session_state.pop(f"costs_{key}", None)
             st.session_state.pop(f"specs_{key}", None)
             edit_popup(company_id, p)
-        if can_status and st.button("🔄 Change status", width="stretch"):
+        if can_status and change.button("Deactivate" if active else "Activate", key=f"status_{key}"):
             status_popup(company_id, p)
+    export_row(rows, "products", "Products")
+
+
+def code_of(p):
+    return p.get("product_code") or f"PRD{p['product_id']:04d}"
 
 
 def products_page_content(company_id):
     can_edit = can("Products", "Edit")
-
-    if can("Products", "Add") and st.button("➕ Add Product", type="primary"):
-        st.session_state.pop("specs_new", None)
-        add_popup(company_id)
 
     setup_alert(company_id)
     message = st.session_state.pop("product_message", None)
@@ -118,7 +83,7 @@ def products_page_content(company_id):
         st.toast(message, icon="✅")
     products = get_products(company_id)
     if not products:
-        st.info("No product added yet.")
+        st.info("No product added yet. Use 'Add product' to create one.")
         return
     record_prices(company_id)    # saves a starting price for older products
 
@@ -127,41 +92,58 @@ def products_page_content(company_id):
     found = {p["product_id"]: sellers(p, suppliers) for p in products}
 
     in_use = only_active(products)
-    free = available_stock(company_id)
-    charts(in_use)
-    with st.expander("Stock and expiry alerts"):
+    out = sum(p["stock_quantity"] <= 0 for p in in_use)
+    low = sum(stock_level(p) == "Low stock" for p in in_use)
+    if out or low:
+        st.warning(f"{out} products are out of stock and {low} are low on stock.", icon="⚠️")
+    kpi_cards(summary_cards(company_id))
+    stock_alerts(company_id, in_use, found)
+    st.subheader("All products", anchor=False)
+    product_list(company_id, products, found, can_edit, can_status)
+
+
+def stock_alerts(company_id, in_use, found):
+    with st.container(border=True):
+        st.markdown("**Stock and expiry alerts**")
         show_alert("🔴 Out of stock", [p for p in in_use if p["stock_quantity"] <= 0], found)
-        show_alert("🟡 Low stock", [p for p in in_use if 0 < p["stock_quantity"] <= p["minimum_stock"]], found)
+        show_alert("🟡 Low stock", [p for p in in_use if 0 < p["stock_quantity"] <= (p["minimum_stock"] or 0)], found)
         show_alert("🔵 Above maximum stock", [p for p in in_use
                    if p.get("maximum_stock") and p["stock_quantity"] > p["maximum_stock"]], found)
         expiry_alert(company_id)
 
-    # search and filter
-    col1, col2, col3, col4 = st.columns([2, 1, 1, 1])
-    search = col1.text_input("🔍 Search name, brand, code, SKU or barcode").strip().lower()
-    subcategories = sorted({p["sub_category"] for p in products if p.get("sub_category")})
-    sub = col2.selectbox("Subcategory", ["All"] + subcategories)
-    categories = sorted({p["category"] for p in products if p["category"]})
-    chosen = col3.selectbox("Category", ["All"] + categories)
-    firms = sorted({d["company_name"] for f in found.values() for d in f})
-    firm = col4.selectbox("Company", ["All"] + firms)
 
-    col1, col2 = st.columns(2)
-    place = col1.selectbox("Warehouse", ["All"] + sorted({p["warehouse"] for p in products if p.get("warehouse")}))
-    level = col2.selectbox("Stock level", ["All", "In stock", "Low stock", "Out of stock"])
+def product_list(company_id, products, found, can_edit, can_status):
+    free = available_stock(company_id)
+    left, right = st.columns([4, 1], vertical_alignment="bottom")
+    search = left.text_input("🔍 Search name, brand, code or barcode").strip().lower()
+    with right.popover("Filters", width="stretch"):
+        chosen = st.selectbox("Category", ["All"] + sorted({p["category"] for p in products if p["category"]}))
+        sub = st.selectbox("Subcategory", ["All"] + sorted({p["sub_category"] for p in products
+                                                              if p.get("sub_category")}))
+        firm = st.selectbox("Company", ["All"] + sorted({d["company_name"] for f in found.values() for d in f}))
+        place = st.selectbox("Warehouse", ["All"] + sorted({p["warehouse"] for p in products if p.get("warehouse")}))
+        level = st.selectbox("Stock level", ["All", "In stock", "Low stock", "Out of stock"])
+        status = st.selectbox("Status", ["All", "Active", "Inactive"])
+        column = st.selectbox("Sort by", ["Code", "Product", "Category", "Brand", "Stock", "Price"])
+        order = st.selectbox("Order", ["Ascending", "Descending"])
 
     shown = [p for p in products
-             if search in (f"{p['product_name']} {p['brand'] or ''} {p.get('product_code') or ''} "
-                           f"PRD{p['product_id']:04d} {p.get('barcode') or ''}").lower()
+             if search in f"{p['product_name']} {p['brand'] or ''} {code_of(p)} {p.get('barcode') or ''}".lower()
              and place in ("All", p.get("warehouse")) and level in ("All", stock_level(p))
-             and sub in ("All", p.get("sub_category"))
-             and chosen in ("All", p["category"])
+             and sub in ("All", p.get("sub_category")) and chosen in ("All", p["category"])
+             and status in ("All", "Inactive" if p.get("is_active") == 0 else "Active")
              and (firm == "All" or firm in [d["company_name"] for d in found[p["product_id"]]])]
-
     if not shown:
-        st.info("No products found.")
+        st.info("No products match your search or filters.")
         return
+    sort_value = {"Code": code_of, "Product": lambda p: p["product_name"].casefold(),
+                  "Category": lambda p: (p["category"] or "").casefold(),
+                  "Brand": lambda p: (p["brand"] or "").casefold(),
+                  "Stock": lambda p: float(p["stock_quantity"] or 0),
+                  "Price": lambda p: float(p["selling_price"] or 0)}[column]
+    shown.sort(key=sort_value, reverse=order == "Descending")
     catalogue(company_id, shown, free, found, can_edit, can_status)
+
 
 def show_basic(row, p, found):
     row["Product Name"].write(label(p))
@@ -172,16 +154,16 @@ def show_basic(row, p, found):
 
 @st.dialog("Change Product Status")
 def status_popup(company_id, p):
-    new = status_form(company_id, "products", p["product_id"], p["product_name"], p.get("is_active") != 0,
+    new = status_form(company_id, "products", p["product_id"], label(p), p.get("is_active") != 0,
                       INACTIVE_REASONS, ACTIVE_REASONS)
     if new:
-        done(f"{p['product_name']} is now {new}.")
+        done(f"{label(p)} is now {new}.")
 
 
 def stock_level(p):
     if p["stock_quantity"] <= 0:
         return "Out of stock"
-    return "Low stock" if p["stock_quantity"] <= p["minimum_stock"] else "In stock"
+    return "Low stock" if p["stock_quantity"] <= (p["minimum_stock"] or 0) else "In stock"
 
 
 def available_stock(company_id):
@@ -194,7 +176,7 @@ def available_stock(company_id):
 
 def export_table(shown, free):
     return pd.DataFrame([{"SKU": f"PRD{p['product_id']:04d}", "Code": p.get("product_code") or "",
-                          "Product": p["product_name"], "Category": p["category"] or "", "Brand": p["brand"] or "",
+                          "Product": label(p), "Category": p["category"] or "", "Brand": p["brand"] or "",
                           "Unit": p["unit"] or "", "HSN": p.get("hsn_code") or "",
                           "Price": float(p["selling_price"] or 0), "Stock": float(p["stock_quantity"] or 0),
                           "Available": float(free.get(p["product_id"], p["stock_quantity"]) or 0)} for p in shown])
@@ -218,7 +200,7 @@ def show_alert(title, products, found):
         for p in products:
             key = p["product_id"]
             col1, col2 = st.columns([3, 6])
-            col1.write(f"**{p['product_name']}** ({p['stock_quantity']} left)")
+            col1.write(f"**{label(p)}**: {p['stock_quantity']} left")
             col2.write(", ".join(f"{d['company_name']} (📞 {d['phone'] or '-'})" for d in found[key])
                        or "No supplier found")
 
@@ -244,23 +226,26 @@ def product_form(company_id, p):
         """Added only once: a saved value cannot change, an empty one can be filled later."""
         return bool(p.get(field))
 
-    def pick(column, label, field, choices, once=True):
+    def pick(column, label, field, choices, once=True, show=str, new=False):
         """Choose from the list, or type a new value."""
         now = old(field)
         choices = sorted({c for c in choices if c} | ({now} if now else set()))
         value = column.selectbox(label, choices, index=choices.index(now) if now else None,
-                                 key=f"{field}_{key}", disabled=once and locked(field))
+                                 key=f"{field}_{key}", disabled=once and locked(field), format_func=show,
+                                 accept_new_options=new, placeholder="Select or type" if new else "Select")
         return (value or "").strip()
 
     st.caption("Fields marked * are required.")
     if p:
         st.caption("Greyed out details are added only once. Empty ones can be filled now.")
-    active = only_active(suppliers)
     extra = {}      # saved by save_product_details
     inv.import_from_products(company_id)
     listed = [c for c in inv.get_categories(company_id) if c["is_active"]]
     brands = [b["name"] for b in inv.get_brands(company_id) if b["is_active"]]
-    units = [u["name"] for u in inv.get_units(company_id) if u["is_active"]]
+    all_units = inv.get_units(company_id)
+    units = [u["name"] for u in all_units if u["is_active"]]
+    units += [n for n in PACKAGES if n.lower() not in {u["name"].lower() for u in all_units}]
+    symbols = {u["name"]: u.get("symbol") or u["name"] for u in all_units}      # the list shows symbols
 
     def text(column, label, field, hint="", length=100):
         return column.text_input(label, str(old(field)), placeholder=hint, max_chars=length,
@@ -275,22 +260,30 @@ def product_form(company_id, p):
         return column.selectbox(label, choices, index=choices.index(now) if now else None,
                                 placeholder="Select or type", accept_new_options=True, key=f"{field}_{key}")
 
-    st.markdown("#### Section 1 — Basic Information")
+    st.markdown("#### Basic Information")
     c1, c2 = st.columns(2)
-    name = pick(c1, "Product Name *", "product_name",
-                [n.strip() for d in active for n in (d.get("product_names") or "").split(",")])
-    c2.text_input("SKU", f"PRD{key:04d}" if p else "", placeholder="Auto-generated", disabled=True,
-                  key=f"sku_{key}")
-    extra["product_code"] = c1.text_input("Product Code", p.get("product_code") or "", max_chars=50,
-                                          key=f"code_{key}").strip() or None
-    extra["business_type"] = text(c2, "Business Type", "business_type", "e.g. Grocery", 50)
-    category = pick(c2, "Product Category *", "category", [c["name"] for c in listed if not c["parent"]])
-    sub = pick(c1, "Product Subcategory", "sub_category", [c["name"] for c in listed if c["parent"] == category])
-    brand = pick(c2, "Brand", "brand", brands)
-    description = st.text_area("Product Description", old("description"), key=f"desc_{key}").strip()
+    # every supplier product name once; added names stay, shown with their pack sizes
+    offered = {}
+    for d in suppliers:
+        for n in (d.get("product_names") or "").split(","):
+            if n.strip():
+                offered.setdefault(n.strip().casefold(), n.strip())
+    added_names = sized_names(products)
+    name = pick(c1, "Product Name *", "product_name", list(offered.values()), new=True,
+                show=lambda n: added_names.get(clean(n), n))
+    if not p:
+        c1.caption("Sizes in brackets are already added. Enter a different unit quantity for a new one.")
+    numbers = [x["product_id"] for x in products] + [
+        int(c[3:]) for c in (x.get("product_code") or "" for x in products) if c[:3] == "PRD" and c[3:].isdecimal()]
+    code = code_of(p) if p else f"PRD{max(numbers, default=0) + 1:04d}"
+    c2.text_input("Product Code", code, disabled=True, key=f"code_{key}_{code}")
+    extra["product_code"] = code
+    category = pick(c1, "Product Category *", "category", [c["name"] for c in listed if not c["parent"]])
+    sub = pick(c2, "Product Subcategory *", "sub_category", [c["name"] for c in listed if c["parent"] == category])
+    brand = pick(c1, "Brand *", "brand", brands)
     st.divider()
 
-    st.markdown("#### Section 2 — Product Identification")
+    st.markdown("#### Product Identification")
     c1, c2 = st.columns(2)
     extra["barcode"] = text(c1, "Barcode / EAN", "barcode", "Enter barcode", 50)
     extra["hsn_code"] = text(c2, "HSN Code", "hsn_code", "HSN code", 20)
@@ -299,18 +292,28 @@ def product_form(company_id, p):
     extra["model_number"] = text(st, "Model / Part Number (optional)", "model_number")
     st.divider()
 
-    st.markdown("#### Section 3 — Units & Packaging")
-    c1, c2 = st.columns(2)
-    unit = pick(c1, "Base Unit *", "unit", units, once=False)
-    unit_quantity = c2.number_input("Pack Size", min_value=0.0, value=float(p.get("unit_quantity") or 0),
+    st.markdown("#### Units")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    unit = pick(c1, "Unit *", "unit", units, once=False, show=lambda n: symbols.get(n, n))
+    unit_quantity = c2.number_input("Unit quantity", min_value=0.0, value=float(p.get("unit_quantity") or 0),
                                     key=f"uq_{key}")
-    package = pick(c1, "Packaging Type", "package_type",
-                   [x["name"] for x in inv.get_packages(company_id) if x["is_active"]], once=False)
-    extra["units_per_pack"] = c2.number_input("Units per Pack", min_value=0, value=int(p.get("units_per_pack") or 0),
-                                              key=f"upp_{key}")
+    saved_measure = p.get("unit_measure")
+    # the usual measures, then any typed earlier on other products
+    measures = {m.lower(): m for m in UNITS}
+    for x in products:
+        if x.get("unit_measure"):
+            measures.setdefault(x["unit_measure"].lower(), x["unit_measure"])
+    options = list(measures.values())
+    unit_measure = c3.selectbox("Measured in", options,
+                                index=options.index(measures[saved_measure.lower()]) if saved_measure else None,
+                                placeholder="Select or type", accept_new_options=True, key=f"um_{key}")
+    unit_measure = (unit_measure or "").strip() or None
+    if unit_measure:     # "KG" typed by hand is the same as "kg"
+        unit_measure = measures.get(unit_measure.lower(), unit_measure)
+    st.caption("Example: a biscuit packet of 6 kg is Unit: Packet, Unit quantity: 6, Measured in: kg.")
     st.divider()
 
-    st.markdown("#### Section 4 — Product Specifications")
+    st.markdown("#### Product Specifications")
     st.caption("Add any detail you want, for example Colour: Black. Add as many as you need.")
     rows_key = f"specs_{key}"
     if rows_key not in st.session_state:
@@ -339,19 +342,22 @@ def product_form(company_id, p):
     extra["specifications"] = json.dumps(specs)
     st.divider()
 
-    st.markdown("#### Section 5 — Pricing & Tax")
+    st.markdown("#### Pricing & Tax")
     item = {"product_id": p.get("product_id"), "product_name": name, "sub_category": sub, "category": category}
-    firms = sellers(item, active)
+    selling_this = {d["supplier_id"] for d in sellers(item, suppliers)}
+    firms = sorted(suppliers, key=lambda d: d["supplier_id"] not in selling_this)     # sellers of this product first
+    off = {d["company_name"] for d in firms if d.get("is_active") == 0}
     saved_prices = {}
     for h in company_prices(company_id, p["product_id"]) if p else []:
         saved_prices.setdefault(h["company_name"], float(h["purchase_price"]))
     added = st.session_state.setdefault(f"costs_{key}", {})
     by_name = {d["company_name"]: d["supplier_id"] for d in firms}
-    if name and not firms:
-        st.info("No supplier lists this product. Add its name to the supplier's Product Names.")
+    if not firms:
+        st.info("No supplier added yet. Add one on the Suppliers page.")
     col1, col2 = st.columns(2)
     cost = col1.number_input("Purchase Price", min_value=0.0, key=f"buy_{key}")
-    firm = col2.selectbox("Company Name", list(by_name), index=None, placeholder="Choose company", key=f"firm_{key}")
+    firm = col2.selectbox("Company Name", list(by_name), index=None, placeholder="Choose company", key=f"firm_{key}",
+                          format_func=lambda n: f"{n} (inactive)" if n in off else n)
     if st.button("➕ Add Company", key=f"add_firm_{key}"):
         if firm and cost:
             added[firm] = (by_name[firm], cost)
@@ -380,7 +386,7 @@ def product_form(company_id, p):
     extra["tax_pricing"] = choose(c2, "Tax Pricing", "tax_pricing", TAX_PRICING)
     st.divider()
 
-    st.markdown("#### Section 6 — Inventory & Storage")
+    st.markdown("#### Inventory & Storage")
     c1, c2 = st.columns(2)
     # opening stock is added once; after that only sales and purchases change the stock
     saved_product = next((x for x in products if x["product_id"] == p.get("product_id")), p)
@@ -406,15 +412,19 @@ def product_form(company_id, p):
         c2.caption("Stock is split, reserved or damaged. Move it from the Warehouses page.")
     ids = [w["warehouse_id"] for w in warehouses if w["name"] == extra["warehouse"]]
     places = [x for x in inv.get_locations(company_id) if x["warehouse_id"] in ids]
-    old_rack, _, old_shelf = (p.get("rack") or "").partition(" / ")
-    racks = sorted({x["rack"] for x in places} | ({old_rack} if old_rack else set()), key=lambda v: (len(v), v))
-    c1, c2 = st.columns(2)
-    rack = c1.selectbox("Rack No / Name", racks, index=racks.index(old_rack) if old_rack else None, key=f"rack_{key}")
-    shelves = sorted({x["shelf"] for x in places if x["rack"] == rack and x["shelf"]}
-                     | ({old_shelf} if old_shelf and rack == old_rack else set()), key=lambda v: (len(v), v))
-    shelf = c2.selectbox("Shelf No / Name", shelves, key=f"shelf_{key}_{rack}",
-                         index=shelves.index(old_shelf) if old_shelf in shelves else None)
-    extra["rack"] = " / ".join(x for x in (rack, shelf) if x) or None
+    inactive = bool(p) and saved_product.get("is_active") == 0
+    taken = used_racks(products, extra["warehouse"], p.get("product_id"))
+    old_rack = p.get("rack") if extra["warehouse"] == p.get("warehouse") and not inactive else None
+    racks = {x["rack"] for x in places} | ({old_rack} if old_rack else set())
+    racks = sorted(racks - taken, key=lambda v: (len(v), v))
+    extra["rack"] = st.selectbox("Rack No / Name", racks, index=racks.index(old_rack) if old_rack in racks else None,
+                                 key=f"rack_{key}_{extra['warehouse']}", disabled=inactive)
+    if inactive:
+        st.caption("An inactive product holds no rack. Make it active to assign one.")
+    elif extra["warehouse"] and places and not racks:
+        st.caption("All racks in this warehouse are in use.")
+    elif old_rack and old_rack in taken:
+        st.caption(f"Rack {old_rack} is shared with another product. Choose a different rack.")
     st.divider()
 
     st.markdown("#### Section 7 — Product Tracking")
@@ -434,15 +444,23 @@ def product_form(company_id, p):
         st.rerun()
     if c2.button("Save Product", type="primary", use_container_width=True, key=f"save_{key}"):
         new = {**extra, "product_name": name, "category": category, "sub_category": sub, "brand": brand,
-               "unit": unit, "unit_quantity": unit_quantity, "package_type": package}
+               "unit": unit, "unit_quantity": unit_quantity,
+               "unit_measure": unit_measure}
         products = get_products(company_id)     # read again: someone else may have just added it
         saved_one = next((x for x in products if x["product_id"] == p.get("product_id")), None)
         # an edit that leaves the identity unchanged (price, stock...) is never blocked
-        same = None
+        same, no_size = None, False
         if saved_one is None or identity(saved_one) != identity(new):
             same = find_duplicate(products, new, p.get("product_id"))
-        if not (name and category and unit):
-            st.warning("Enter the product name, category and base unit.")
+            namesakes = [x for x in products if x["product_id"] != p.get("product_id")
+                         and clean(x["product_name"]) == clean(name)]
+            no_size = bool(namesakes) and not (unit_quantity and all(x.get("unit_quantity") for x in namesakes))
+        if not (name and category and sub and brand and unit):
+            st.warning("Enter the product name, category, subcategory, brand and unit.")
+        elif len(unit_measure or "") > 10:
+            st.warning("Keep 'Measured in' within 10 characters.")
+        elif unit in PACKAGES and unit_quantity and not unit_measure:
+            st.warning("Choose what the unit quantity is measured in, for example kg.")
         elif spec_problem:
             st.warning(spec_problem)
         elif selling <= 0:
@@ -455,14 +473,20 @@ def product_form(company_id, p):
             st.error("Another product already has this barcode or product code.")
         elif same:
             note = " It is inactive, so make it active instead." if same.get("is_active") == 0 else ""
-            st.error(f"This product already exists (PRD{same['product_id']:04d}).{note}")
+            st.error(f"This product already exists: {label(same)} (PRD{same['product_id']:04d}). "
+                     f"The same name needs a different unit quantity.{note}")
+        elif no_size:
+            st.warning("This name is already used. Every product with this name needs its own unit quantity "
+                       "(edit the old one first if it has none).")
+        elif extra["rack"] and extra["rack"] in used_racks(products, extra["warehouse"], p.get("product_id")):
+            st.error("This rack was just given to another product. Choose a different rack.")
         elif problem := size_problem(products, new, purchase, selling, p.get("product_id")):
             st.warning(problem)
         else:
-            values = (name, category, brand, unit, purchase, selling, stock, minimum, description)
+            values = (name, category, brand, unit, purchase, selling, stock, minimum)
             columns = ("product_name", "category", "brand", "unit", "purchase_price", "selling_price",
-                       "stock_quantity", "minimum_stock", "description")
-            extra.update(sub_category=sub, package_type=package, unit_quantity=unit_quantity)
+                       "stock_quantity", "minimum_stock")
+            extra.update(sub_category=sub, unit_quantity=unit_quantity, unit_measure=unit_measure)
             if not stock_locked and stock > 0:
                 extra["opening_stock"] = stock
             data = {**dict(zip(columns, values)), **extra}
@@ -479,6 +503,12 @@ def product_form(company_id, p):
                 st.error("Could not save the product. Check the database connection.")
 
 
+def used_racks(products, warehouse, skip_id=None):
+    """Racks of this warehouse held by other active products. One rack holds one product."""
+    return {x["rack"] for x in only_active(products)
+            if x.get("rack") and x.get("warehouse") == warehouse and x["product_id"] != skip_id}
+
+
 def readable(record):
     """Saved values written the way a person reads them, for the edit history."""
     record = dict(record)
@@ -491,13 +521,13 @@ def readable(record):
 
 def log_edit(company_id, before, values, extra, changed, saved_prices):
     fields = ("product_name", "category", "brand", "unit", "purchase_price", "selling_price",
-              "stock_quantity", "minimum_stock", "description")
+              "stock_quantity", "minimum_stock")
     after = dict(zip(fields, values))
     after.pop("purchase_price")      # logged for each company below
     after.update({k: v for k, v in extra.items() if k != "opening_stock"})
     rows = find_changes(readable(before), readable(after),
                         {"sub_category": "Subcategory", "mrp": "MRP", "hsn_code": "HSN Code",
-                         "unit_quantity": "Pack Size", "rack": "Rack / Shelf"})
+                         "unit_quantity": "Unit quantity", "unit_measure": "Measured in", "rack": "Rack"})
     rows += [[f"Purchase price ({company})", f"{saved_prices[company]:,.2f}" if company in saved_prices else "-",
               f"{price:,.2f}"] for company, (_, price) in changed]
     save_history(company_id, "products", before["product_id"], rows)
@@ -576,6 +606,8 @@ def tracking_tab(company_id, p, can_edit):
                     st.warning("Enter the quantity and the batch number or expiry date.")
                 elif inv.add_batch(company_id, key, number, expiry, amount):
                     done("Batch added.")
+                else:
+                    st.error("Could not add the batch.")
     if p.get("track_serial"):
         st.markdown("##### Serial numbers")
         rows = inv.get_serials(company_id, key)
@@ -589,7 +621,9 @@ def tracking_tab(company_id, p, can_edit):
                 added = sum(bool(inv.add_row("product_serials", {"company_id": company_id, "product_id": key,
                                                                  "serial_no": s, "status": "In stock"}))
                             for s in new if s not in have)
-                done(f"{added} serial numbers added.")
+                if new:
+                    done(f"{added} serial numbers added.")
+                st.warning("Enter at least one serial number.")
             if rows:
                 by_number = {r["serial_no"]: r["serial_id"] for r in rows}
                 col1, col2 = st.columns(2)
@@ -673,21 +707,18 @@ def barcode_tab(company_id, p, can_edit):
         return
     st.write(f"**Barcode:** {code}")
     if code.isascii():
-        st.download_button("⬇️ Download barcode label", barcode_pdf(code, p["product_name"], p["selling_price"]),
+        st.download_button("⬇️ Download barcode label", barcode_pdf(code, label(p), p["selling_price"]),
                            f"barcode_{p['product_id']}.pdf", "application/pdf", on_click="ignore")
 
 
 def details(p, can_edit, found):
     """Shows only the details that are filled."""
     specs = json.loads(p.get("specifications") or "{}")
-    rows = [("SKU", f"PRD{p['product_id']:04d}"), ("Product Code", p.get("product_code")),
-            ("Business Type", p.get("business_type")), ("Product Name", p["product_name"]),
+    rows = [("Product Code", code_of(p)), ("Product Name", label(p)),
             ("Category", p["category"]), ("Subcategory", p.get("sub_category")), ("Brand", p["brand"]),
-            ("Description", p["description"]),
             ("Barcode / EAN", p.get("barcode")), ("HSN Code", p.get("hsn_code")),
             ("Manufacturer", p.get("manufacturer")), ("Country of Origin", p.get("origin")),
-            ("Model / Part Number", p.get("model_number")), ("Pack Size", size(p)),
-            ("Packaging Type", p.get("package_type")), ("Units per Pack", p.get("units_per_pack") or None),
+            ("Model / Part Number", p.get("model_number")), ("Unit quantity", size(p)),
             *specs.items(),
             ("Selling Price", money(p.get("selling_price"))), ("Small Shopkeeper Price", money(p.get("retail_price"))),
             ("MRP", money(p.get("mrp"))), ("Direct Customer Price", money(p.get("direct_price"))),
@@ -695,7 +726,7 @@ def details(p, can_edit, found):
             ("Opening Stock", p.get("opening_stock")),
             ("Stock Quantity", p["stock_quantity"]), ("Minimum Stock", p["minimum_stock"] or None),
             ("Maximum Stock", p.get("maximum_stock") or None),
-            ("Warehouse", p.get("warehouse")), ("Rack / Shelf", p.get("rack")),
+            ("Warehouse", p.get("warehouse")), ("Rack", p.get("rack")),
             ("Tracking", ", ".join(word for field, word in (("track_expiry", "Expiry"), ("track_batch", "Batch"),
                                    ("track_serial", "Serial"), ("track_warranty", "Warranty")) if p.get(field))),
             ("Supplier", ", ".join(d["company_name"] for d in found))]
@@ -743,31 +774,9 @@ def summary_cards(company_id):
     return [("Total products", int(c["total"])), ("Low stock", int(c["low"] or 0)),
             ("Out of stock", int(c["empty"] or 0)), ("Active products", int(c["active"] or 0))]
 
-
-def extra_tools(company_id):
-    with st.expander("Export products and bulk update prices or stock"):
-        table = pd.DataFrame(inv.price_list(company_id))
-        if table.empty:
-            return
-        for name in ("new_purchase_price", "new_selling_price", "new_stock"):
-            table[name] = ""
-        st.download_button("Export CSV", table.to_csv(index=False), "products.csv", "text/csv")
-        if not can("Products", "Edit"):
-            return
-        upload = st.file_uploader("Fill the new_ columns and upload", ["csv"])
-        if upload and st.button("Apply changes"):
-            try:
-                changed = inv.apply_updates(company_id, pd.read_csv(upload, dtype=str, keep_default_na=False))
-                st.success(f"{changed} products updated.")
-            except KeyError:
-                st.error("Nothing was changed. The file is missing a required column.")
-            except (ValueError, DatabaseError) as error:
-                st.error(f"Nothing was changed. {error}")
-
-
 def products_page(company_id):
-    header(company_id, "Products", "Product catalogue, stock visibility, pricing and information.")
-    kpi_cards(summary_cards(company_id))
+    label = "➕ Add product" if can("Products", "Add") else None
+    if top_bar(company_id, "Products", label):
+        st.session_state.pop("specs_new", None)
+        add_popup(company_id)
     products_page_content(company_id)
-    extra_tools(company_id)
-    stock_ledger(company_id)

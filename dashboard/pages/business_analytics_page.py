@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 import streamlit as st
+from utils.ui import section
 from matplotlib.dates import DateFormatter
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
@@ -53,6 +54,7 @@ def load_data(company_id, products):
     costs = _load("SELECT category, amount, expense_date FROM expenses WHERE company_id=%s AND cancelled=0",
                   company_id, "expense_date", ["amount"])
     items = pd.DataFrame(products)
+    items["product_name"] = [label(p) for p in products]      # name with pack size
     for col in ("stock_quantity", "minimum_stock", "purchase_price"):
         items[col] = pd.to_numeric(items[col]).fillna(0).astype(float)
     # names are shown and grouped everywhere, so repeated names get their product ID
@@ -147,7 +149,9 @@ def _lines(frame, dates="%d %b"):
 
 
 def _table(df):
-    st.dataframe(df)
+    # "days_of_stock" reads as "Days of stock"; other headings are left as they are
+    title = lambda c: c.replace("_", " ").capitalize() if isinstance(c, str) and "_" in c else c
+    st.dataframe(df.rename(columns=title), width="stretch")
 
 
 def _recent(df, date_col, days, back=0):
@@ -471,152 +475,153 @@ def business_analytics_page_content(company_id):
         st.warning("No products available.")
         return
 
-    tabs = st.tabs(["Overview", "Sales & Purchases", "Inventory", "Customers", "Suppliers", "Profit",
-                    "Advisor", "Forecast", "Suggestions", "History"])
+    view = section(["Overview", "Sales & Purchases", "Inventory", "Customers", "Suppliers", "Profit", "Advisor", "Forecast", "Suggestions", "History"], "analytics")
     sales, buys, costs, items = load_data(company_id, products)
     names = dict(zip(items.product_id, items.product_name))     # IDs are the choices; names are labels
     added = pd.DatetimeIndex([row["festival_date"] for row in festival_rows(company_id)])
-    on_order = pending_orders(company_id)
-    extra = load_extra(company_id, sales, items)
+    on_order = pending_orders(company_id) if view in ("Inventory", "Suggestions") else {}
+    extra = (load_extra(company_id, sales, items)
+             if view in ("Inventory", "Forecast", "Suggestions", "History") else None)
     if extra:
         extra["festivals"] = added
     if pd.Timestamp.today() + pd.Timedelta(days=90) > FESTIVALS.union(added).max():
-        st.warning("The festival calendar is ending. Add the coming dates under Prediction History.")
-    with tabs[0]:
+        st.warning("The festival calendar is ending. Add the coming dates in the History section.")
+    if view == "Overview":
         overview(sales, buys, costs, items)
-    with tabs[1]:
+    if view == "Sales & Purchases":
         sales_purchases(sales, buys, added)
-    with tabs[2]:
+    if view == "Inventory":
         inventory(sales, items, extra, on_order)
-    with tabs[3]:
+    if view == "Customers":
         customers(sales)
-    with tabs[4]:
+    if view == "Suppliers":
         suppliers(buys)
-    with tabs[5]:
+    if view == "Profit":
         profitability(sales, costs)
-    with tabs[6]:
+    if view == "Advisor":
         smart_advisor(company_id)
 
-    tab1, tab2 = tabs[7].columns(2, border=True)     # demand and revenue side by side
+    if view == "Forecast":
+        tab1, tab2 = st.columns(2, border=True)     # demand and revenue side by side
 
-    with tab1:
-        st.subheader("Demand")
+        with tab1:
+            st.subheader("Demand")
 
-        product_id = st.selectbox(
-            "Select Product",
-            list(names),
-            format_func=names.get,
-            key="demand_product"
-        )
-        selected_product = names[product_id]
+            product_id = st.selectbox(
+                "Select Product",
+                list(names),
+                format_func=names.get,
+                key="demand_product"
+            )
+            selected_product = names[product_id]
 
-        prediction_date = st.date_input(
-            "Select Prediction Date",
-            value=date.today(),
-            min_value=date.today(),
-            max_value=date.today() + timedelta(days=89),
-            key="demand_date"
-        )
+            prediction_date = st.date_input(
+                "Select Prediction Date",
+                value=date.today(),
+                min_value=date.today(),
+                max_value=date.today() + timedelta(days=89),
+                key="demand_date"
+            )
 
-        if st.button("Predict Demand", key="predict_demand_button", type="primary", width="stretch"):
-            try:
-                result = _on_date(sales, "product_id", "quantity", product_id, prediction_date, extra)
+            if st.button("Predict Demand", key="predict_demand_button", type="primary", width="stretch"):
+                try:
+                    result = _on_date(sales, "product_id", "quantity", product_id, prediction_date, extra)
 
-                if result is None:
-                    st.warning(
-                        "Not enough historical sales data for this product. "
-                        "This product needs at least one sale before today."
-                    )
-                else:
-                    predicted_quantity, low, high = result
-                    st.success(f"Predicted Demand: {round(predicted_quantity)} units")
-                    if low is not None:
-                        st.caption(f"Likely range from past errors: {low:.0f} to {high:.0f} units (not guaranteed).")
-                    save_demand_prediction(company_id, product_id, prediction_date, round(predicted_quantity))
-                    st.info(
-                        f"For {selected_product} on "
-                        f"{prediction_date.strftime('%d-%m-%Y')}"
-                    )
-            except Exception as e:
-                log.exception("Demand prediction failed: %s", e)
-                st.error("The demand prediction could not be completed. Please try again.")
+                    if result is None:
+                        st.warning(
+                            "Not enough historical sales data for this product. "
+                            "This product needs at least one sale before today."
+                        )
+                    else:
+                        predicted_quantity, low, high = result
+                        st.success(f"Predicted Demand: {round(predicted_quantity)} units")
+                        if low is not None:
+                            st.caption(f"Likely range from past errors: {low:.0f} to {high:.0f} units (not guaranteed).")
+                        save_demand_prediction(company_id, product_id, prediction_date, round(predicted_quantity))
+                        st.info(
+                            f"For {selected_product} on "
+                            f"{prediction_date.strftime('%d-%m-%Y')}"
+                        )
+                except Exception as e:
+                    log.exception("Demand prediction failed: %s", e)
+                    st.error("The demand prediction could not be completed. Please try again.")
 
-    with tab2:
-        st.subheader("Revenue")
+        with tab2:
+            st.subheader("Revenue")
 
-        product_id = st.selectbox(
-            "Select Product",
-            list(names),
-            format_func=names.get,
-            key="sales_product"
-        )
-        selected_product = names[product_id]
+            product_id = st.selectbox(
+                "Select Product",
+                list(names),
+                format_func=names.get,
+                key="sales_product"
+            )
+            selected_product = names[product_id]
 
-        prediction_date = st.date_input(
-            "Select Prediction Date",
-            value=date.today(),
-            min_value=date.today(),
-            max_value=date.today() + timedelta(days=89),
-            key="sales_date"
-        )
+            prediction_date = st.date_input(
+                "Select Prediction Date",
+                value=date.today(),
+                min_value=date.today(),
+                max_value=date.today() + timedelta(days=89),
+                key="sales_date"
+            )
 
-        product = next(p for p in products if p["product_id"] == product_id)
-        offers = {"Standard price": product.get("selling_price"), "Retail price": product.get("retail_price"),
-                  "Direct customer price": product.get("direct_price")}
-        for row in _fetch_all("SELECT customer_name, price FROM customer_prices WHERE company_id=%s "
-                              "AND product_id=%s", (company_id, product_id)):
-            offers[f"Special price: {row['customer_name']}"] = row["price"]
-        offers = {name: float(value) for name, value in offers.items() if value}
-        price_type = st.selectbox("Price Type", list(offers) or ["Standard price"], key=f"price_type_{product_id}")
-        selling_price = st.number_input(
-            "Selling Price per Unit (₹)",
-            min_value=0.0,
-            value=offers.get(price_type, 0.0),
-            step=1.0,
-            key=f"sales_price_{product_id}_{price_type}"
-        )
-        discount = st.number_input("Planned Discount (%)", min_value=0.0, max_value=90.0, value=0.0,
-                                   step=1.0, key="sales_discount")
+            product = next(p for p in products if p["product_id"] == product_id)
+            offers = {"Standard price": product.get("selling_price"), "Retail price": product.get("retail_price"),
+                      "Direct customer price": product.get("direct_price")}
+            for row in _fetch_all("SELECT customer_name, price FROM customer_prices WHERE company_id=%s "
+                                  "AND product_id=%s", (company_id, product_id)):
+                offers[f"Special price: {row['customer_name']}"] = row["price"]
+            offers = {name: float(value) for name, value in offers.items() if value}
+            price_type = st.selectbox("Price Type", list(offers) or ["Standard price"], key=f"price_type_{product_id}")
+            selling_price = st.number_input(
+                "Selling Price per Unit (₹)",
+                min_value=0.0,
+                value=offers.get(price_type, 0.0),
+                step=1.0,
+                key=f"sales_price_{product_id}_{price_type}"
+            )
+            discount = st.number_input("Planned Discount (%)", min_value=0.0, max_value=90.0, value=0.0,
+                                       step=1.0, key="sales_discount")
 
-        if st.button("Forecast Sales", key="forecast_sales_button", type="primary", width="stretch"):
-            try:
-                # A changed standard price or a planned discount is passed to the demand model
-                plan_price = None
-                if extra and price_type == "Standard price" and extra["usual"].get(product_id):
-                    plan_price = selling_price / extra["usual"][product_id]
-                plan = {product_id: (plan_price, discount / 100 if discount else None)}
-                result = _on_date(sales, "product_id", "quantity", product_id, prediction_date,
-                                  {**extra, "plan": plan} if extra else None)
+            if st.button("Forecast Sales", key="forecast_sales_button", type="primary", width="stretch"):
+                try:
+                    # A changed standard price or a planned discount is passed to the demand model
+                    plan_price = None
+                    if extra and price_type == "Standard price" and extra["usual"].get(product_id):
+                        plan_price = selling_price / extra["usual"][product_id]
+                    plan = {product_id: (plan_price, discount / 100 if discount else None)}
+                    result = _on_date(sales, "product_id", "quantity", product_id, prediction_date,
+                                      {**extra, "plan": plan} if extra else None)
 
-                if result is None:
-                    st.warning(
-                        "Not enough historical sales data for this product. "
-                        "This product needs at least one sale before today."
-                    )
-                elif selling_price <= 0:
-                    st.warning("Enter a selling price greater than zero.")
-                else:
-                    number, low, high = result
-                    units = round(number)
-                    net_price = round(selling_price * (1 - discount / 100), 2)
-                    predicted_sales = round(units * net_price, 2)
-                    st.success(f"Expected Revenue: ₹{predicted_sales:,.2f} "
-                               f"({units} units × ₹{net_price:,.2f})")
-                    if low is not None:
-                        st.caption(f"Likely range from past errors: ₹{round(low) * net_price:,.2f} to "
-                                   f"₹{round(high) * net_price:,.2f} (not guaranteed).")
-                    save_sales_prediction(company_id, product_id, prediction_date, units,
-                                          net_price, predicted_sales)
-                    st.info(
-                        f"For {selected_product} on "
-                        f"{prediction_date.strftime('%d-%m-%Y')}"
-                    )
+                    if result is None:
+                        st.warning(
+                            "Not enough historical sales data for this product. "
+                            "This product needs at least one sale before today."
+                        )
+                    elif selling_price <= 0:
+                        st.warning("Enter a selling price greater than zero.")
+                    else:
+                        number, low, high = result
+                        units = round(number)
+                        net_price = round(selling_price * (1 - discount / 100), 2)
+                        predicted_sales = round(units * net_price, 2)
+                        st.success(f"Expected Revenue: ₹{predicted_sales:,.2f} "
+                                   f"({units} units × ₹{net_price:,.2f})")
+                        if low is not None:
+                            st.caption(f"Likely range from past errors: ₹{round(low) * net_price:,.2f} to "
+                                       f"₹{round(high) * net_price:,.2f} (not guaranteed).")
+                        save_sales_prediction(company_id, product_id, prediction_date, units,
+                                              net_price, predicted_sales)
+                        st.info(
+                            f"For {selected_product} on "
+                            f"{prediction_date.strftime('%d-%m-%Y')}"
+                        )
 
-            except Exception as e:
-                log.exception("Sales forecast failed: %s", e)
-                st.error("The sales forecast could not be completed. Please try again.")
+                except Exception as e:
+                    log.exception("Sales forecast failed: %s", e)
+                    st.error("The sales forecast could not be completed. Please try again.")
 
-    with tabs[8]:
+    if view == "Suggestions":
         future, _ = _predict(sales, "product_id", "quantity", extra=extra)
         insights = business_insights(sales, items, future.sum() if not future.empty else pd.Series(dtype=float),
                                      on_order)
@@ -629,7 +634,7 @@ def business_analytics_page_content(company_id):
             else:
                 st.dataframe(table, hide_index=True)
 
-    with tabs[9]:
+    if view == "History":
         history(company_id, sales, extra)
         festival_editor(company_id)
 

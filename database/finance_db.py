@@ -1,5 +1,5 @@
 """finance_db: cash_bank_db, capital_db, expense_db, payment_methods_db, gst_db in one file."""
-from database.core_db import DatabaseError, _execute_commit, _fetch_all, _fetch_one, actor, transaction
+from database.core_db import DatabaseError, _execute_commit, _fetch_all, _fetch_one, actor, transaction, product_label
 from datetime import date, timedelta
 from calendar import monthrange
 from utils.helpers import money, split_gst
@@ -94,6 +94,19 @@ def add_capital(data):
                            fetch_lastrow=True)
 
 
+def add_capital_split(data, parts):
+    """One entry for each payment mode, saved together. parts is {mode: amount}."""
+    try:
+        with transaction() as cursor:
+            for mode, amount in parts.items():
+                row = {**data, "mode": mode, "amount": amount, "created_by": actor()}
+                cursor.execute(f"INSERT INTO capital_entries({', '.join(row)}) VALUES({', '.join(['%s'] * len(row))})",
+                               tuple(row.values()))
+        return True
+    except DatabaseError:
+        return False
+
+
 def get_capital(company_id):
     return _fetch_all("""SELECT c.*, u.username AS entered_by FROM capital_entries c
                          LEFT JOIN users u ON u.user_id=c.created_by AND u.company_id=c.company_id
@@ -177,7 +190,7 @@ def _pay(cursor, company_id, expense_id, amount, mode, day):
                       VALUES(%s,%s,%s,%s,%s,%s)""", (company_id, expense_id, amount, mode, day, actor()))
 
 
-def add_expense(company_id, data, paid=0, mode=None, paid_date=None):
+def add_expense(company_id, data, paid=0, mode=None, paid_date=None, parts=None):
     """The expense and its first payment are saved together. Returns its id or None."""
     data = {"company_id": company_id, **data, "month_key": period_key(data["expense_date"], data["recurring"]),
             "anchor_day": data["expense_date"].day, "created_by": actor()}
@@ -189,8 +202,9 @@ def add_expense(company_id, data, paid=0, mode=None, paid_date=None):
             if data["recurring"]:
                 cursor.execute("UPDATE expenses SET series_id=%s WHERE company_id=%s AND expense_id=%s",
                                (expense_id, company_id, expense_id))
-            if paid:
-                _pay(cursor, company_id, expense_id, paid, mode, paid_date)
+            # parts is {mode: amount} when one expense is paid in several modes
+            for way, amount in (parts or ({mode: paid} if paid else {})).items():
+                _pay(cursor, company_id, expense_id, amount, way, paid_date)
         return expense_id
     except (ValueError, DatabaseError):
         return None
@@ -326,7 +340,7 @@ def apply_to_products(company_id, code, rate, pricing):
 
 
 def products_for_check(company_id):
-    return _fetch_all("SELECT product_name, hsn_code, tax_rate FROM products WHERE company_id=%s", (company_id,))
+    return _fetch_all(f"SELECT {product_label('products')} AS product_name, hsn_code, tax_rate FROM products WHERE company_id=%s", (company_id,))
 
 
 def supplier_gstins(company_id):

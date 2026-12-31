@@ -11,9 +11,6 @@ import pandas as pd
 import streamlit as st
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
-from database.core_db import _fetch_all
-from database.purchases_db import search_suppliers
-from utils.ui import can
 
 VIOLET, RED, GREY = "#6C4CF1", "#E5484D", "#6B7280"
 
@@ -87,17 +84,16 @@ def kpi_cards(items):
         column.metric(label, value, border=True)
 
 
-def search_records(company_id, text):
-    like = f"%{text}%"
-    for page, find in (("Products", lambda: _fetch_all("""SELECT product_name, category, stock_quantity,
-                            selling_price FROM products WHERE company_id=%s AND product_name LIKE %s LIMIT 20""",
-                                                      (company_id, like))),
-                       ("Suppliers", lambda: search_suppliers(company_id, text))):
-        if can(page):
-            rows = find()
-            st.write(f"**{page}: {len(rows)} found**")
-            if rows:
-                st.dataframe(pd.DataFrame(rows), hide_index=True)
+def top_bar(company_id, title, add_label=None, on_add=None):
+    """Page title on the left; add button and bell on the right. True when add is clicked."""
+    st.html(STYLE)
+    name, add, bell = st.columns([6, 1.4, 0.6], vertical_alignment="bottom")
+    name.title(title, anchor=False)
+    clicked = bool(add_label) and add.button(add_label, type="primary", on_click=on_add, width="stretch")
+    if st.session_state["user"]["role"] == "Admin":
+        bell.button("🔔", key="bell", help="Notifications", on_click=st.session_state.__setitem__,
+                    args=("menu", "🔔 Notifications"))
+    return clicked
 
 
 # One look for tabs and buttons on every page; colors follow .streamlit/config.toml
@@ -113,19 +109,11 @@ STYLE = """<style>
 
 
 def header(company_id, title, subtitle):
-    """Page title, search box and notification bell. subtitle is no longer shown, to keep pages clean."""
-    st.html(STYLE)
-    left, right, bell = st.columns([6, 3, 1], vertical_alignment="bottom")
-    if st.session_state["user"]["role"] == "Admin":
-        bell.button("🔔", key="bell", help="Notifications", on_click=st.session_state.__setitem__,
-                    args=("menu", "🔔 Notifications"))
-    left.title(title, anchor=False)
-    text = right.text_input("Search", placeholder="Search products or suppliers",
-                            label_visibility="collapsed", key="global_search").strip()
-    if text:
-        search_records(company_id, text)
+    """Page title and notification bell. subtitle is no longer shown, to keep pages clean."""
+    top_bar(company_id, title)
 
 
+@st.cache_data(max_entries=50, show_spinner=False)     # built again only when the figures change
 def statement_pdf(title, table):
     out, style = io.BytesIO(), getSampleStyleSheet()
     data = [list(table.columns)] + table.astype(str).values.tolist()
@@ -146,14 +134,14 @@ def ledger(name, rows, key):
     st.caption(f"Opening balance {opening:,.2f} · Closing balance {closing:,.2f}")
     st.dataframe(shown, hide_index=True)
     title = f"{name}: {start} to {end}, opening {opening:,.2f}, closing {closing:,.2f}"
-    st.download_button("Statement PDF", statement_pdf(title, shown), "statement.pdf", key=f"{key}_pdf")
+    st.download_button("Statement PDF", statement_pdf(title, shown), "statement.pdf", key=f"{key}_pdf", on_click="ignore")
 
 
 def attachments(company_id, group, party_id, allowed):
     folder = FILES / str(company_id) / group / str(party_id)
     if allowed:
-        upload = st.file_uploader("Add a document", ["pdf", "png", "jpg", "jpeg"], key=f"{group}_up")
-        if upload and st.button("Save document", key=f"{group}_save"):
+        upload = st.file_uploader("Add a document", ["pdf", "png", "jpg", "jpeg"], key=f"{group}_{party_id}_up")
+        if upload and st.button("Save document", key=f"{group}_{party_id}_save"):
             folder.mkdir(parents=True, exist_ok=True)
             target = folder / Path(upload.name).name
             if target.exists():
@@ -162,4 +150,4 @@ def attachments(company_id, group, party_id, allowed):
                 target.write_bytes(upload.getvalue())
                 st.success("Saved.")
     for path in sorted(folder.glob("*")):
-        st.download_button(path.name, path.read_bytes(), path.name, key=f"{group}_{party_id}_{path.name}")
+        st.download_button(path.name, path.read_bytes(), path.name, key=f"{group}_{party_id}_{path.name}", on_click="ignore")

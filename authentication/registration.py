@@ -1,21 +1,16 @@
 import re
-
 import streamlit as st
-
 from database.users_db import register_company
 from utils.helpers import EMAIL, MOBILE, password_problem, tax_id_problems
 
-
 def pick(column, label, choices, custom=False):
-    """custom=True also lets the user type a value that is not in the list."""
     value = column.selectbox(label, choices, index=None, accept_new_options=custom,
                              placeholder="Select or type your own" if custom else "Select")
     return value.strip() if value else value
 
-
 def registration_page():
     st.subheader("🏢 Company Registration")
-
+    
     st.markdown("#### Company Information")
     company = st.text_input("Company / Business Name *", placeholder="Enter registered business name").strip()
     c1, c2 = st.columns(2)

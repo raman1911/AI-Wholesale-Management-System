@@ -1,7 +1,8 @@
-from utils.ui import can
+from utils.ui import list_view, can
 from datetime import date
 
 import streamlit as st
+from utils.ui import keep, section
 from utils.ui import list_controls
 
 from database import get_products
@@ -20,16 +21,11 @@ from utils.documents import screen_rows
 from utils.rules import label as pack_label, active
 from utils.ui import return_entry, return_history
 from database.purchases_db import get_return_lines
-from utils.dashboard_charts import header
-from utils.dashboard_charts import kpi_cards
-from utils.dashboard_charts import short_money
+from utils.dashboard_charts import header, top_bar
 from utils.dashboard_charts import ledger
 from database.billing_db import entries
-from database.billing_db import query_value
-from database.billing_db import period_total
-from database.billing_db import dues
 import pandas as pd
-from database.core_db import _fetch_all
+from database.core_db import _fetch_all, product_label
 from database.products_db import active_warehouses, open_batches, stock_serials
 from utils.helpers import RATES, line_taxes
 from utils.ui import warehouse_box
@@ -48,9 +44,12 @@ def sales_page_content(company_id):
                                                   ("Customer Return", "New sale", customer_return),
                                                   ("Return History", "View", customer_return_history))
              if can("Sales", action)]
-    for tab, (_, show) in zip(st.tabs([title for title, _ in views]), views):
-        with tab:
-            show(company_id)
+    if views:
+        view = section([title for title, _ in views], "sales")
+        if view != "New Sale":
+            keep(("kind_", "name_", "known_", "phone_", "shop_", "deliver_", "address_", "gstin_",
+                  "swh_", "old_", "edit_why_", "sitem_", "sqty_"))
+        dict(views)[view](company_id)
 
 
 def invoice_button(company_id, bill, place):
@@ -175,27 +174,27 @@ def new_sale(company_id):
     if st.button("➕ Add Item"):
         if not product or not quantity:
             st.warning("Enter the product name and number of products.")
-            st.stop()
-        same = next((i for i in cart if i["product_id"] == product["product_id"]), None)
-        wanted = show_quantity(quantity + (same["quantity"] if same else 0))
-        if price < 0:
-            st.warning("Enter the selling price.")
-        elif wanted > product["stock_quantity"] + held.get(product["product_id"], 0):
-            st.warning(f"Only {product['stock_quantity'] + held.get(product['product_id'], 0)} in stock.")
-        elif len(set(serials) | set(same.get("serials", []) if same else [])) > wanted:
-            st.warning("More serial numbers are chosen than the quantity.")
         else:
-            line = {"selling_price": price, "auto": price == default, "gst_rate": line_rate,
-                    "tax_inclusive": inclusive, "batch_id": batch}
-            if same:
-                same.update(line, quantity=wanted,
-                            serials=list(dict.fromkeys(same.get("serials", []) + serials)))
+            same = next((i for i in cart if i["product_id"] == product["product_id"]), None)
+            wanted = show_quantity(quantity + (same["quantity"] if same else 0))
+            if price < 0:
+                st.warning("Enter the selling price.")
+            elif wanted > product["stock_quantity"] + held.get(product["product_id"], 0):
+                st.warning(f"Only {product['stock_quantity'] + held.get(product['product_id'], 0)} in stock.")
+            elif len(set(serials) | set(same.get("serials", []) if same else [])) > wanted:
+                st.warning("More serial numbers are chosen than the quantity.")
             else:
-                cart.append({"product_id": product["product_id"], "product_name": pack_label(product),
-                             "quantity": wanted, "serials": serials, **line})
-            st.session_state["sale_n"] = n + 1     # empties the boxes
-            st.session_state.pop(f"last_sale_{company_id}", None)
-            st.rerun()
+                line = {"selling_price": price, "auto": price == default, "gst_rate": line_rate,
+                        "tax_inclusive": inclusive, "batch_id": batch}
+                if same:
+                    same.update(line, quantity=wanted,
+                                serials=list(dict.fromkeys(same.get("serials", []) + serials)))
+                else:
+                    cart.append({"product_id": product["product_id"], "product_name": pack_label(product),
+                                 "quantity": wanted, "serials": serials, **line})
+                st.session_state["sale_n"] = n + 1     # empties the boxes
+                st.session_state.pop(f"last_sale_{company_id}", None)
+                st.rerun()
 
     if not cart:
         return
@@ -334,22 +333,11 @@ def bills_and_payments(company_id):
         st.info("No bills found.")
         return
 
-    order, start, _ = list_controls(pd.DataFrame([{"Bill": b["bill_number"], "Date": str(b["sale_date"]), "Customer": b["customer_name"],
-                                "Mobile": b["customer_phone"], "Total": round(b["total"], 2),
-                                "Paid": round(b["paid"], 2), "Pending": b["left"]} for b in shown]),
-                 "sale_bills", "sale_bills", "Sale bills")
-
-    widths = [1, 2, 3, 2, 2, 2, 2, 1]
-    for column, title in zip(st.columns(widths), ["Sr No", "Bill No", "Customer", "Date", "Total", "Pending", "Status", "Open"]):
-        column.markdown(f"**{title}**")
-    for sr, b in enumerate((shown[i] for i in order), start=start + 1):
-        row = st.columns(widths)
-        values = [sr, b["bill_number"], b["customer_name"], str(b["sale_date"]),
-                  f"₹{b['total']:,.2f}", f"₹{b['left']:,.2f}", status_of(b)]
-        for column, value in zip(row, values):
-            column.write(value)
-        if row[7].button("📝", key=f"sale_open_{b['bill_number']}"):
-            bill_popup(company_id, b)
+    list_view([{"Bill No": b["bill_number"], "Customer": b["customer_name"], "Date": str(b["sale_date"]),
+                "Mobile": b["customer_phone"], "Total (₹)": float(b["total"]), "Paid (₹)": float(b["paid"]),
+                "Pending (₹)": float(b["left"]), "Status": status_of(b)} for b in shown],
+              "sale_bills", "sale_bills", "Sale bills",
+              actions=lambda i: [("Open", lambda: bill_popup(company_id, shown[i]))])
 
 
 @st.dialog("Customer Bill", width="large")
@@ -416,7 +404,7 @@ def start_editing(company_id, bill):
                   (company_id, number)):
         st.error("A bill with a return cannot be edited.")
         return
-    lines = _fetch_all("""SELECT s.product_id, p.product_name, s.quantity, s.selling_price, s.tax_inclusive,
+    lines = _fetch_all(f"""SELECT s.product_id, {product_label('p')} AS product_name, s.quantity, s.selling_price, s.tax_inclusive,
                           s.warehouse_id, COALESCE(s.gst_rate, p.tax_rate, 0) AS gst_rate FROM sales s
                           JOIN products p ON p.product_id=s.product_id
                           WHERE s.company_id=%s AND s.bill_number=%s""", (company_id, number))
@@ -443,18 +431,8 @@ def start_editing(company_id, bill):
                  f"address_{form}": bill["address"] or "", f"gstin_{form}": bill["gstin"] or ""})
     st.session_state["fill"] = fill
     st.session_state["filled"] = (form, (name or "").strip().lower(), bill["customer_phone"])
-    st.session_state["sale_message"] = f"Open the New Sale tab to edit {number}."
+    st.session_state["sale_message"] = f"Open the New Sale section to edit {number}."
     st.rerun()
-
-
-def summary_cards(company_id):
-    today = date.today()
-    bills = "SELECT COUNT(DISTINCT bill_number) AS n FROM sales WHERE company_id=%s"
-    returned = "SELECT SUM(amount) AS n FROM returns WHERE company_id=%s AND kind='sale'"
-    return [("Today's sales", short_money(period_total("sales", "total_amount", "sale_date", company_id, today, today))),
-            ("Bills created", int(query_value(bills, company_id))),
-            ("Pending collection", short_money(dues(company_id, "sale")[0])),
-            ("Returns", short_money(query_value(returned, company_id)))]
 
 
 def extra_tools(company_id):
@@ -481,8 +459,8 @@ def extra_tools(company_id):
 
 
 def sales_page(company_id):
-    header(company_id, "Sales", "Fast billing for wholesalers, shopkeepers and direct customers.")
-    kpi_cards(summary_cards(company_id))
+    top_bar(company_id, "Sales", "➕ New sale" if can("Sales", "New sale") else None,
+            lambda: st.session_state.update(section_sales="New Sale"))
     sales_page_content(company_id)
     extra_tools(company_id)
     if st.session_state["user"]["role"] == "Admin":

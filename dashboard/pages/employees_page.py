@@ -4,6 +4,7 @@ from datetime import date
 
 import pandas as pd
 import streamlit as st
+from utils.ui import list_view, section
 from utils.ui import list_controls
 
 from database.users_db import get_user, save_access, add_log, get_log
@@ -17,7 +18,7 @@ from database.users_db import (
     get_company_details)
 from utils.ui import PAGE_ACTIONS, ROLE_DEFAULTS
 from utils.ui import set_timed_success, show_timed_success
-from utils.dashboard_charts import header
+from utils.dashboard_charts import top_bar
 from utils.dashboard_charts import kpi_cards
 from database.billing_db import query_value
 
@@ -43,11 +44,7 @@ def employee_id(user_id):
 
 
 def employees_page_content(company_id):
-    # title on the left, Add button on the right
-    left, right = st.columns([4, 1])
-    left.title("👥 Employees")
-    if right.button("➕ Add Employee", type="primary"):
-        add_popup(company_id)
+    st.subheader("Employee directory", anchor=False)
 
     show_timed_success(st, "employee")
     employees = get_employees(company_id)
@@ -67,52 +64,16 @@ def employees_page_content(company_id):
         return
 
     shown.sort(key=lambda e: e["is_active"] == 0)    # current employees first
-    order, _, _ = list_controls(pd.DataFrame([{"ID": employee_id(e["user_id"]), "Name": e["name"], "Phone": e["phone"] or "-",
-                                "Designation": e["role"] or "-",
-                                "Status": "Inactive" if e["is_active"] == 0 else "Active"} for e in shown]),
-                 "employees", "employees", "Employees")
-    shown = [shown[i] for i in order]
-    working = [e for e in shown if e["is_active"] != 0]
-    former = [e for e in shown if e["is_active"] == 0]
+    def actions(i):
+        e = shown[i]
+        change = ("Deactivate" if e["is_active"] != 0 else "Activate", lambda: status_popup(company_id, e))
+        if e["is_active"] == 0:    # kept so a person who returns can be made active again
+            return [change]
+        return [("View", lambda: view_popup(company_id, e)), ("Edit", lambda: edit_popup(company_id, e)), change]
 
-    widths = [3, 4, 3, 3, 2, 2, 2]
-    titles = ["ID", "Name", "Phone", "Designation", "View", "Edit", "Change"]
-    if working:
-        for column, title in zip(st.columns(widths), titles):
-            column.markdown(f"**{title}**")
-
-    for e in working:
-        row = st.columns(widths)
-        key = e["user_id"]
-        show_basic(row, e)
-        if row[4].button("👁️", key=f"view_{key}"):
-            view_popup(company_id, e)
-        if row[5].button("✏️", key=f"edit_{key}"):
-            edit_popup(company_id, e)
-        if row[6].button("🔄", key=f"status_{key}", help="Change status"):
-            status_popup(company_id, e)
-
-    if not former:
-        return
-
-    st.divider()
-    st.subheader("No Longer Employees")
-    for column, title in zip(st.columns(widths), titles[:4] + ["", "", "Change"]):
-        column.markdown(f"**{title}**")
-
-    for e in former:
-        row = st.columns(widths)
-        show_basic(row, e)
-        # kept so a person who returns can be made active again
-        if row[6].button("🔄", key=f"status_{e['user_id']}", help="Change status"):
-            status_popup(company_id, e)
-
-
-def show_basic(row, e):
-    row[0].write(employee_id(e["user_id"]))
-    row[1].write(e["name"])
-    row[2].write(e["phone"] or "-")
-    row[3].write(e["role"] or "-")
+    list_view([{"ID": employee_id(e["user_id"]), "Name": e["name"], "Phone": e["phone"] or "-",
+                "Designation": e["role"] or "-", "Status": "Inactive" if e["is_active"] == 0 else "Active"}
+               for e in shown], "employees", "employees", "Employees", actions=actions)
 
 
 @st.dialog("Add New Employee", width="large")
@@ -470,14 +431,16 @@ def employees_page(company_id):
     # imported here because hr_page's helpers also import from this package
     from dashboard.pages.hr_page import attendance_tab, leave_tab, payroll_tab
 
-    header(company_id, "Employees", "Employee directory, attendance, leave and payroll.")
-    kpi_cards(summary_cards(company_id))
-    directory, attendance, leave, payroll = st.tabs(["Directory", "Attendance", "Leave", "Payroll"])
-    with directory:
+    if top_bar(company_id, "Employees", "➕ Add Employee"):
+        add_popup(company_id)
+    view = section(["Overview", "Directory", "Attendance", "Leave", "Payroll"], "employees")
+    if view == "Overview":
+        kpi_cards(summary_cards(company_id))
+    if view == "Directory":
         employees_page_content(company_id)
-    with attendance:
+    if view == "Attendance":
         attendance_tab(company_id)
-    with leave:
+    if view == "Leave":
         leave_tab(company_id)
-    with payroll:
+    if view == "Payroll":
         payroll_tab(company_id)
