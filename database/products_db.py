@@ -172,7 +172,7 @@ def get_warehouses(company_id):
 
 
 def get_locations(company_id):
-    return rows_of("warehouse_locations", company_id, "warehouse_id, rack, shelf")
+    return rows_of("warehouse_locations", company_id, "warehouse_id, rack")
 
 
 def rename_warehouse(company_id, row, data):
