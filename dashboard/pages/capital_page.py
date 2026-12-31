@@ -5,7 +5,7 @@ import pandas as pd
 import streamlit as st
 from dashboard.pages.warehouse_page import export_row
 from database.finance_db import add_capital_split
-from utils.ui import split_payment
+from utils.ui import MODES, split_payment
 from utils.ui import section
 
 from database.users_db import get_company_details
@@ -90,7 +90,7 @@ def new_entry(company_id, entries, reversed_):
     if kind == ADJUST:
         sign = -1 if st.radio("Adjustment", ["Increase", "Decrease"], horizontal=True) == "Decrease" else 1
     st.markdown("**Amount by payment mode**")
-    parts, amount = split_payment(st, f"cpay_{n}")      # for example 20000 cash and 10000 bank
+    parts, amount = split_payment(st, f"cpay_{n}", MODES)      # built-in modes only, e.g. cash and bank
     st.metric("Total amount", f"₹{amount:,.2f}")
     day = st.date_input("Date", date.today(), max_value=date.today(), key=f"cday_{n}")
     note = st.text_input("Note", max_chars=300, key=f"cnote_{n}").strip()

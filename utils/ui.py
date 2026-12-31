@@ -374,9 +374,9 @@ def modes():
     return MODES + [m["name"] for m in get_methods(company_id) if m["is_active"]]
 
 
-def split_payment(st, key):
+def split_payment(st, key, names=None):
     st.caption("Enter the amount for each mode used. Leave others at 0.")
-    parts, names = {}, modes()
+    parts, names = {}, names or modes()
     for start in range(0, len(names), len(MODES)):
         for column, mode in zip(st.columns(len(MODES)), names[start:start + len(MODES)]):
             amount = column.number_input(mode, min_value=0.0, key=f"{key}_{mode}")
