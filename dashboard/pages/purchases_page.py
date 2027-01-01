@@ -491,33 +491,33 @@ def bills_and_payments(company_id):
         else:
             bill["status"] = "Pending"
 
-    col1, col2, col3, col4 = st.columns([3, 2, 2, 2])
-    supplier = col1.selectbox("Supplier", ["All suppliers"] + sorted({b["company_name"] for b in bills}))
-    start = col2.date_input("From", None, key="purchase_from")
-    end = col3.date_input("To", None, key="purchase_to")
-    status = col4.radio("Status", ["Pending", "Paid"], horizontal=True)
-    if start and end and start > end:
-        st.warning("The From date is after the To date.")
-    bills = [b for b in bills
-             if (not start or b["bill_date"] >= start) and (not end or b["bill_date"] <= end)]
+    def boxes(columns, table):
+        supplier_box, from_box, to_box, status_box = columns
+        supplier = supplier_box.selectbox("Supplier", ["All suppliers"] + sorted(set(table["Supplier"])))
+        start = from_box.date_input("From", None, key="purchase_from")
+        end = to_box.date_input("To", None, key="purchase_to")
+        status = status_box.radio("Status", ["Pending", "Paid"], horizontal=True)
+        keep = table["Status"] == status
+        if supplier != "All suppliers":
+            keep &= table["Supplier"] == supplier
+        if start:
+            keep &= table["Date"] >= str(start)
+        if end:
+            keep &= table["Date"] <= str(end)
+        return table[keep]
 
-    shown = [b for b in bills
-             if supplier in ("All suppliers", b["company_name"]) and b["status"] == status]
-
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Total", f"₹{sum(b['total'] for b in shown):,.2f}")
-    col2.metric("Paid", f"₹{sum(b['paid'] for b in shown):,.2f}")
-    col3.metric("To pay", f"₹{sum(b['left'] for b in shown):,.2f}")
-
-    if not shown:
-        st.info("No bills found.")
-        return
+    def totals(table):
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Total", f"₹{table['Total (₹)'].sum():,.2f}")
+        col2.metric("Paid", f"₹{table['Paid (₹)'].sum():,.2f}")
+        col3.metric("To pay", f"₹{table['To pay (₹)'].sum():,.2f}")
 
     list_view([{"Bill No": b["bill_number"], "Supplier": b["company_name"], "Date": str(b["bill_date"]),
                 "Total (₹)": float(b["total"]), "Paid (₹)": float(b["paid"]), "To pay (₹)": float(b["left"]),
-                "Status": b["status"]} for b in shown],
+                "Status": b["status"]} for b in bills],
               "purchase_bills", "purchase_bills", "Purchase bills",
-              actions=lambda i: [("Open", lambda: bill_popup(company_id, shown[i]))])
+              actions=lambda i: [("Open", lambda: bill_popup(company_id, bills[i]))],
+              bar=([2.5, 2, 1.5, 1.5, 1.3, 2], boxes), summary=totals)
 
 
 @st.dialog("Supplier Bill", width="large")

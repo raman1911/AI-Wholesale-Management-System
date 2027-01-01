@@ -191,16 +191,22 @@ def _cell(value):
     return f"{value:,.2f}" if isinstance(value, float) else str(value)
 
 
-def list_view(table, key, name, title, actions=None, make_pdf=None, select=False, pick=None):
+def list_view(table, key, name, title, actions=None, make_pdf=None, select=False, pick=None, bar=None, summary=None):
     """The list layout used everywhere: search and filters, one row per record, then the export buttons.
 
     table is a DataFrame or a list of dicts. actions(i) returns [(label, function), ...] for record i.
     pick=(column, label) adds a drop down beside the search box that shows one value of that column.
+    bar=(widths, draw) puts more boxes in the search row: two or more before Filters and one after it.
+    draw(columns, table) draws them and returns the matching rows. summary(table) is shown above the row.
     With select=True each row has a tick box and the ticked record numbers are returned.
     """
     from dashboard.pages.warehouse_page import export_row     # here to avoid a circular import
     table = pd.DataFrame(table).reset_index(drop=True)
-    if pick:
+    top = st.empty() if summary else None
+    if bar:
+        columns = st.columns(bar[0], vertical_alignment="bottom")
+        left, right = columns[0], columns[-2]
+    elif pick:
         left, middle, right = st.columns([3, 2, 1], vertical_alignment="bottom")
     else:
         left, right = st.columns([4, 1], vertical_alignment="bottom")
@@ -213,8 +219,13 @@ def list_view(table, key, name, title, actions=None, make_pdf=None, select=False
     with right.popover("Filters", width="stretch"):
         column = st.selectbox("Sort by", [AS_SHOWN, *table.columns], key=f"{key}_sort")
         order = st.selectbox("Order", ["Ascending", "Descending"], key=f"{key}_order", disabled=column == AS_SHOWN)
-    if term:
+    if bar:
+        table = bar[1](columns[1:-2] + columns[-1:], table)
+    if term and not table.empty:
         table = table[table.apply(lambda r: term in " ".join(map(_cell, r)).casefold(), axis=1).astype(bool)]
+    if summary:
+        with top.container():
+            summary(table)
     if table.empty:
         st.info("Nothing found.")
         return []
