@@ -66,17 +66,6 @@ def product_name_choices(suppliers, products):
     return list(found.values())
 
 
-PACKAGES = ["Packet", "Bag", "Box", "Bottle", "Carton", "Tin", "Loose"]
-
-
-def measure_units(units, packages):
-    """Rows of the Unit list that are measures. Older packaging entries kept there are left out."""
-    usual = {n.lower() for n in PACKAGES} | {"boxes"}
-    named = {x["name"].lower() for x in packages}
-    return [u for u in units if u["name"].lower() not in usual
-            and (u.get("symbol") or u.get("unit_type") or u["name"].lower() not in named)]
-
-
 def sized_names(products):
     """{name: 'biscuit (6 kg, 60 kg)'} for lists that store only the product name."""
     found = {}

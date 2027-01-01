@@ -10,7 +10,7 @@ from database.products_db import save_product
 from database.products_db import record_prices, get_price_history
 from database.purchases_db import get_suppliers
 import json
-from utils.rules import sellers, size, label, size_problem, find_duplicate, identity, clean, product_name_choices, measure_units, PACKAGES, active as only_active
+from utils.rules import sellers, size, label, size_problem, find_duplicate, identity, clean, product_name_choices, active as only_active
 from utils.ui import find_changes, save_history, show_history, status_form
 from datetime import date
 from database.products_db import company_prices
@@ -23,7 +23,8 @@ from database import products_db as inv
 from utils.ui import setup_alert
 from utils.ui import AMBER, GREEN, RED, bar, card, top
 
-UNITS = ["kg", "g", "l", "ml", "pcs", "dozen"]      # the usual measures, offered until Product Setup has its own
+PACKAGES = ["Packet", "Bag", "Box", "Bottle", "Carton", "Tin", "Loose"]
+UNITS = ["kg", "g", "l", "ml", "pcs", "dozen"]      # the usual measures; new ones can be typed
 TAX_PRICING = ["Tax included", "Tax extra"]
 INACTIVE_REASONS = ["Discontinued", "Not selling", "Damaged or recalled", "No supplier", "Seasonal"]
 ACTIVE_REASONS = ["Back on sale", "Supplier available", "New season", "Marked inactive by mistake"]
@@ -42,7 +43,7 @@ def catalogue(company_id, shown, free, found, can_edit, can_status):
     """One row per product with its actions, then the export buttons."""
     widths = [1, 1.8, 1.3, 1.2, 0.8, 0.7, 1, 1.1, 3]
     rows = [{"Code": code_of(p), "Product": label(p), "Category": p["category"] or "-",
-             "Brand": p["brand"] or "-", "Stock": f"{float(p['stock_quantity'] or 0):g}", "Packaging": p.get("unit") or "-",
+             "Brand": p["brand"] or "-", "Stock": f"{float(p['stock_quantity'] or 0):g}", "Unit": p.get("unit") or "-",
              "Price": f"₹{float(p['selling_price'] or 0):,.2f}",
              "Status": "Inactive" if p.get("is_active") == 0 else stock_level(p)} for p in shown]
     for cell, title in zip(st.columns(widths), [*rows[0], "Action"]):
@@ -162,7 +163,7 @@ def available_stock(company_id):
 def export_table(shown, free):
     return pd.DataFrame([{"SKU": f"PRD{p['product_id']:04d}", "Code": p.get("product_code") or "",
                           "Product": label(p), "Category": p["category"] or "", "Brand": p["brand"] or "",
-                          "Packaging": p["unit"] or "", "HSN": p.get("hsn_code") or "",
+                          "Unit": p["unit"] or "", "HSN": p.get("hsn_code") or "",
                           "Price": float(p["selling_price"] or 0), "Stock": float(p["stock_quantity"] or 0),
                           "Available": float(free.get(p["product_id"], p["stock_quantity"]) or 0)} for p in shown])
 
@@ -214,15 +215,10 @@ def product_form(company_id, p):
     once_read("import", lambda: inv.import_from_products(company_id))
     listed = [c for c in once_read("categories", lambda: inv.get_categories(company_id)) if c["is_active"]]
     brands = [b["name"] for b in once_read("brands", lambda: inv.get_brands(company_id)) if b["is_active"]]
-    # both lists are managed on the Product Setup page
-    all_packages = once_read("packages", lambda: inv.get_packages(company_id))
-    packages = [x["name"] for x in all_packages if x["is_active"]]
-    packages += [n for n in PACKAGES if n.lower() not in {x["name"].lower() for x in all_packages}]
-    all_units = measure_units(once_read("units", lambda: inv.get_units(company_id)), all_packages)
-    known = {str(u.get(f) or "").lower() for u in all_units for f in ("name", "symbol")}
-    options = [u.get("symbol") or u["name"] for u in all_units if u["is_active"]]
-    options += [n for n in UNITS if n.lower() not in known]
-    measures = {m.lower(): m for m in options}
+    all_units = once_read("units", lambda: inv.get_units(company_id))
+    units = [u["name"] for u in all_units if u["is_active"]]
+    units += [n for n in PACKAGES if n.lower() not in {u["name"].lower() for u in all_units}]
+    symbols = {u["name"]: u.get("symbol") or u["name"] for u in all_units}      # the list shows symbols
 
     def text(column, label, field, hint="", length=100):
         return column.text_input(label, str(old(field)), placeholder=hint, max_chars=length,
@@ -260,16 +256,19 @@ def product_form(company_id, p):
     extra["model_number"] = text(st, "Model / Part Number (optional)", "model_number")
     st.divider()
 
-    st.markdown("#### Units and Packaging")
+    st.markdown("#### Units")
     c1, c2, c3 = st.columns([2, 1, 1])
-    unit = pick(c1, "Packaging Type *", "unit", packages, once=False)
+    unit = pick(c1, "Unit *", "unit", units, once=False, show=lambda n: symbols.get(n, n))
     unit_quantity = c2.number_input("Unit quantity", min_value=0.0, value=float(p.get("unit_quantity") or 0),
                                     key=f"uq_{key}")
     saved_measure = p.get("unit_measure")
-    if saved_measure:     # keep this product's unit even if it was deactivated
-        measures.setdefault(saved_measure.lower(), saved_measure)
+    # the usual measures, then any typed earlier on other products
+    measures = {m.lower(): m for m in UNITS}
+    for x in products:
+        if x.get("unit_measure"):
+            measures.setdefault(x["unit_measure"].lower(), x["unit_measure"])
     options = list(measures.values())
-    unit_measure = c3.selectbox("Unit", options,
+    unit_measure = c3.selectbox("Measured in", options,
                                 index=options.index(measures[saved_measure.lower()]) if saved_measure else None,
                                 placeholder="Select or type", accept_new_options=True, key=f"um_{key}")
     unit_measure = (unit_measure or "").strip() or None
@@ -419,11 +418,11 @@ def product_form(company_id, p):
                          and clean(x["product_name"]) == clean(name)]
             no_size = bool(namesakes) and not (unit_quantity and all(x.get("unit_quantity") for x in namesakes))
         if not (name and category and sub and brand and unit):
-            st.warning("Enter the product name, category, subcategory, brand and packaging type.")
+            st.warning("Enter the product name, category, subcategory, brand and unit.")
         elif len(unit_measure or "") > 10:
-            st.warning("Keep 'Unit' within 10 characters.")
+            st.warning("Keep 'Measured in' within 10 characters.")
         elif unit in PACKAGES and unit_quantity and not unit_measure:
-            st.warning("Choose the unit of the quantity, for example kg.")
+            st.warning("Choose what the unit quantity is measured in, for example kg.")
         elif spec_problem:
             st.warning(spec_problem)
         elif selling <= 0:
@@ -490,7 +489,7 @@ def log_edit(company_id, before, values, extra, changed, saved_prices):
     after.update({k: v for k, v in extra.items() if k != "opening_stock"})
     rows = find_changes(readable(before), readable(after),
                         {"sub_category": "Subcategory", "mrp": "MRP", "hsn_code": "HSN Code",
-                         "unit_quantity": "Unit quantity", "unit_measure": "Unit", "unit": "Packaging type", "rack": "Rack"})
+                         "unit_quantity": "Unit quantity", "unit_measure": "Measured in", "rack": "Rack"})
     rows += [[f"Purchase price ({company})", f"{saved_prices[company]:,.2f}" if company in saved_prices else "-",
               f"{price:,.2f}"] for company, (_, price) in changed]
     save_history(company_id, "products", before["product_id"], rows)
