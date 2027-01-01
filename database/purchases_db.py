@@ -170,6 +170,16 @@ def is_approved(company_id, order_id):
                            (company_id, order_id)))
 
 
+def unapproved_orders(company_id):
+    """Order slips still waiting for the owner's approval."""
+    return _fetch_all("""SELECT o.order_id, o.order_date, s.company_name, u.username AS asked_by
+                         FROM purchase_orders o JOIN suppliers s ON s.supplier_id=o.supplier_id
+                         LEFT JOIN users u ON u.user_id=o.created_by
+                         LEFT JOIN purchase_approvals a ON a.order_id=o.order_id AND a.company_id=o.company_id
+                         WHERE o.company_id=%s AND o.status='Waiting' AND a.order_id IS NULL
+                         ORDER BY o.order_id DESC""", (company_id,))
+
+
 def approve_order(company_id, order_id):
     query = """INSERT INTO purchase_approvals(order_id, company_id, approved_by)
                SELECT order_id, company_id, %s FROM purchase_orders
@@ -280,7 +290,7 @@ def returnable(company_id, supplier_id, bill_number):
                          WHERE company_id=%s AND kind='purchase' AND party_id=%s AND bill_number=%s
                          UNION ALL SELECT i.product_id, i.quantity FROM purchase_return_items i
                          JOIN purchase_return_slips r ON r.slip_id=i.slip_id
-                         WHERE r.company_id=%s AND r.supplier_id=%s AND r.bill_number=%s AND r.status='Waiting'""",
+                         WHERE r.company_id=%s AND r.supplier_id=%s AND r.bill_number=%s AND r.status IN ('Waiting','Approval')""",
                       (company_id, supplier_id, bill_number) * 2)
     lines = get_return_lines(company_id, "purchase", supplier_id, bill_number)
     for line in lines:
@@ -294,7 +304,7 @@ def create_slip(company_id, supplier_id, bill_number, day, items):
     try:
         with transaction() as cursor:
             cursor.execute("""INSERT INTO purchase_return_slips(company_id, supplier_id, bill_number, slip_date,
-                              created_by) VALUES(%s,%s,%s,%s,%s)""",
+                              created_by, status) VALUES(%s,%s,%s,%s,%s,'Approval')""",
                            (company_id, supplier_id, bill_number, day, actor()))
             slip_id = cursor.lastrowid
             for item in items:
@@ -309,7 +319,14 @@ def create_slip(company_id, supplier_id, bill_number, day, items):
 
 def cancel_slip(company_id, slip_id):
     return _execute_commit("""UPDATE purchase_return_slips SET status='Cancelled', updated_by=%s
-                              WHERE company_id=%s AND slip_id=%s AND status='Waiting'""",
+                              WHERE company_id=%s AND slip_id=%s AND status IN ('Waiting','Approval')""",
+                           (actor(), company_id, slip_id))
+
+
+def approve_slip(company_id, slip_id):
+    """A new return slip waits with status Approval until the owner allows it."""
+    return _execute_commit("""UPDATE purchase_return_slips SET status='Waiting', updated_by=%s
+                              WHERE company_id=%s AND slip_id=%s AND status='Approval'""",
                            (actor(), company_id, slip_id))
 
 

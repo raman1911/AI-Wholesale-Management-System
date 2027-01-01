@@ -46,6 +46,10 @@ def save_bill(company_id, supplier_id, bill_number, day, items, charges=(0, 0, 0
                 order = cursor.fetchone()
                 if order is None or order[0] != "Waiting":
                     refuse("This order is already received or cancelled.")
+                cursor.execute("SELECT order_id FROM purchase_approvals WHERE order_id=%s AND company_id=%s",
+                               (order_id, company_id))
+                if cursor.fetchone() is None:
+                    refuse("The owner has not approved this order.")
 
             total = money(0)
             for item in items:

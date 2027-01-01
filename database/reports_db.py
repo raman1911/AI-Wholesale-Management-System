@@ -172,6 +172,43 @@ def alerts(company_id, admin):
     return out
 
 
+def activity(company_id, me):
+    """What other users entered in the last 7 days, newest first."""
+    since = (company_id, date.today() - timedelta(days=7), me)
+    names = {r["user_id"]: r["name"] or r["username"] for r in
+             _fetch_all("SELECT user_id, username, name FROM users WHERE company_id=%s", (company_id,))}
+    out = []
+
+    def add(table, columns, make, group=""):
+        for r in _fetch_all(f"""SELECT {columns}, created_by, MAX(created_at) AS at FROM {table}
+                WHERE company_id=%s AND created_at>=%s AND created_by<>%s
+                GROUP BY {group or columns}, created_by""", since):
+            key, category, message = make(r)
+            out.append({"key": f"act:{key}", "Category": category, "Priority": "Info", "Message": message,
+                        "By": names.get(r["created_by"], "Another user"), "Date": str(r["at"])[:16]})
+
+    add("sales", "bill_number, SUM(total_amount) AS amount", lambda r: (
+        f"sale:{r['bill_number']}", "Sale", f"Bill {r['bill_number']} made for ₹{r['amount']:,.2f}"), "bill_number")
+    add("purchases", "supplier_id, bill_number, SUM(total_amount) AS amount", lambda r: (
+        f"buy:{r['supplier_id']}:{r['bill_number']}", "Purchase",
+        f"Supplier bill {r['bill_number']} entered for ₹{r['amount']:,.2f}"), "supplier_id, bill_number")
+    add("purchase_orders", "order_id", lambda r: (
+        f"order:{r['order_id']}", "Purchase order", f"Order slip {r['order_id']} made"))
+    add("returns", "return_id, kind, bill_number, amount", lambda r: (
+        f"return:{r['return_id']}", "Sales return" if r["kind"] == "sale" else "Purchase return",
+        f"₹{r['amount']:,.2f} returned on bill {r['bill_number']}"))
+    for table, key, text in (("sale_payments", "in", "received"), ("purchase_payments", "out", "paid to supplier")):
+        add(table, "payment_id, bill_number, amount", lambda r: (
+            f"{key}:{r['payment_id']}", "Payment", f"₹{r['amount']:,.2f} {text}, bill {r['bill_number']}"))
+    add("expenses", "expense_id, category, amount", lambda r: (
+        f"expense:{r['expense_id']}", "Expense", f"{r['category']}: ₹{r['amount']:,.2f}"))
+    add("products", "product_id, product_name", lambda r: (
+        f"product:{r['product_id']}", "Product", f"Product added: {r['product_name']}"))
+    add("suppliers", "supplier_id, company_name", lambda r: (
+        f"supplier:{r['supplier_id']}", "Supplier", f"Supplier added: {r['company_name']}"))
+    return sorted(out, key=lambda x: x["Date"], reverse=True)
+
+
 def read_keys(company_id, user_id):
     return {r["alert_key"] for r in _fetch_all(
         "SELECT alert_key FROM notification_reads WHERE company_id=%s AND user_id=%s", (company_id, user_id))}

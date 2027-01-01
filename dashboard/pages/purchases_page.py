@@ -10,6 +10,7 @@ from database import get_products
 from database.users_db import get_company_details
 from database.purchases_db import get_suppliers
 from database.purchases_db import (create_order, get_orders, get_order_items, cancel_order)
+from database.purchases_db import is_approved, approve_order
 from database.purchases_db import get_bills, get_bill_items, get_payments, get_return_lines
 from services.purchase_service import save_bill, add_payments
 from utils.helpers import show_quantity
@@ -446,7 +447,12 @@ def order_popup(company_id, order):
     parts, paid = bill_payment(st, f"recv_{key}")
     st.write(f"Left to pay: ₹{max(total - paid, 0):,.2f}")
 
-    if st.button("Save Purchase", type="primary", key=f"save_{key}"):
+    approved = is_approved(company_id, key)
+    if not approved:
+        st.warning("This order needs the owner's approval before goods can be received.")
+        if st.session_state["user"]["role"] == "Admin" and st.button("Approve order", key=f"approve_{key}"):
+            approved = bool(approve_order(company_id, key))
+    if st.button("Save Purchase", type="primary", key=f"save_{key}", disabled=not approved):
         if untracked:
             st.warning("Enter the batch number or expiry date for: " + ", ".join(untracked))
         elif unnumbered:
@@ -599,7 +605,7 @@ def share_return_slip(company_id, slip, items):
 def return_entry(company_id):
     last_id = st.session_state.get(f"last_return_{company_id}")
     last = next((r for r in get_slips(company_id) if r["slip_id"] == last_id), None)
-    if last and last["status"] == "Waiting":
+    if last and last["status"] in ("Approval", "Waiting"):
         st.success(f"Return slip {return_no(last_id)} is ready and saved in Return Tracking.")
         share_return_slip(company_id, last, get_slip_items(company_id, last_id))
         st.divider()
@@ -661,7 +667,9 @@ def return_entry(company_id):
 # ---------- 5. return tracking ----------
 
 def return_tracking(company_id):
-    rows = [{**r, "status": r["status"], "name": r["company_name"]} for r in get_slips(company_id)]
+    # a slip that still needs approval is listed with the waiting ones
+    rows = [{**r, "status": "Waiting" if r["status"] == "Approval" else r["status"], "state": r["status"],
+             "name": r["company_name"]} for r in get_slips(company_id)]
     view, shown = status_filter(rows, "returns", words={"Received": "Accepted"})
     if not shown:
         return
@@ -670,14 +678,15 @@ def return_tracking(company_id):
         slip = shown[i]
         found = [("View", lambda: return_view(company_id, slip))]
         if slip["status"] == "Waiting":
-            found.append(("Accepted", lambda: return_popup(company_id, slip)))
+            if slip["state"] == "Waiting":      # approved
+                found.append(("Accepted", lambda: return_popup(company_id, slip)))
             found.append(("Cancelled", lambda: confirm_box(
                 f"Cancel return {return_no(slip['slip_id'])}?", lambda: cancel_slip(company_id, slip["slip_id"]),
                 "Return cancelled.")))
         return found
 
     list_view([{"Return No": return_no(r["slip_id"]), "Supplier": r["name"], "Bill No": r["bill_number"],
-                "Date": str(r["slip_date"]), "Status": "Accepted" if r["status"] == "Received" else r["status"]} for r in shown],
+                "Date": str(r["slip_date"]), "Status": {"Received": "Accepted", "Approval": "Pending approval"}.get(r["state"], r["state"])} for r in shown],
               f"return_slips_{view}", "return_slips", f"{view} return slips", actions=actions)
 
 
@@ -685,7 +694,7 @@ def return_tracking(company_id):
 def return_view(company_id, slip):
     items = get_slip_items(company_id, slip["slip_id"])
     st.subheader(f"{return_no(slip['slip_id'])} - {slip['company_name']}")
-    st.write(f"**Bill No:** {slip['bill_number']}  |  **Date:** {slip['slip_date']}  |  **Status:** {'Accepted' if slip['status'] == 'Received' else slip['status']}")
+    st.write(f"**Bill No:** {slip['bill_number']}  |  **Date:** {slip['slip_date']}  |  **Status:** {dict(Received='Accepted', Approval='Pending approval').get(slip.get('state', slip['status']), slip['status'])}")
     st.dataframe(slip_rows(items), hide_index=True)
     share_return_slip(company_id, slip, items)
 
