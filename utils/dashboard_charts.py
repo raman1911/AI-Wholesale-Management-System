@@ -84,16 +84,20 @@ def kpi_cards(items):
         column.metric(label, value, border=True)
 
 
-def top_bar(company_id, title, add_label=None, on_add=None):
+def top_bar(company_id, title, add_label=None, on_add=None, second=None):
     """Page title on the left; add button and bell on the right. True when add is clicked."""
     st.html(STYLE)
-    name, add, bell = st.columns([6, 1.4, 0.6], vertical_alignment="bottom")
+    if second:      # one more button, left of add; returns (second clicked, add clicked)
+        name, extra, add, bell = st.columns([4.6, 1.4, 1.4, 0.6], vertical_alignment="bottom")
+        other = extra.button(second, type="primary", width="stretch")
+    else:
+        name, add, bell = st.columns([6, 1.4, 0.6], vertical_alignment="bottom")
     name.title(title, anchor=False)
     clicked = bool(add_label) and add.button(add_label, type="primary", on_click=on_add, width="stretch")
     if st.session_state["user"]["role"] == "Admin":
         bell.button("🔔", key="bell", help="Notifications", on_click=st.session_state.__setitem__,
                     args=("menu", "🔔 Notifications"))
-    return clicked
+    return (other, clicked) if second else clicked
 
 
 # One look for tabs and buttons on every page; colors follow .streamlit/config.toml

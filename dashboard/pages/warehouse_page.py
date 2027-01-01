@@ -1,5 +1,5 @@
 """Warehouses: details, locations, stock, transfers, damaged and reserved stock, and reports."""
-from datetime import date, timedelta
+from datetime import date
 from io import BytesIO
 import os
 import tempfile
@@ -15,8 +15,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
 
 from database import products_db as inv
 from utils.ui import can
-from utils.ui import AMBER, BLUE, RED, bar, top
-from utils.dashboard_charts import kpi_cards, short_money, top_bar
+from utils.dashboard_charts import kpi_cards, top_bar
 
 
 def done(message):
@@ -56,24 +55,6 @@ def excel(table):
     return buffer.getvalue()
 
 
-def show_table(title, table, name):
-    if not table:
-        st.info("Nothing to show yet.")
-        return
-    list_view(table, f"wh_{name}_{title}", name, title)
-
-
-def total(lines, key):
-    return sum(x[key] for x in lines)
-
-
-def grouped(lines, key, amount):
-    out = {}
-    for x in lines:
-        out[x[key]] = out.get(x[key], 0) + amount(x)
-    return out
-
-
 def worth(x):
     return x["stock"] * x["rate"]
 
@@ -90,8 +71,14 @@ def warehouse_page(company_id):
     warehouses, lines = inv.get_warehouses(company_id), inv.stock_by_location(company_id)
     transfers = inv.get_transfers(company_id)
 
-    if top_bar(company_id, "Warehouse Management", "➕ Add warehouse" if edit else None):
-        open_form(company_id, {}, warehouses, lines, transfers)
+    if edit:
+        move, add = top_bar(company_id, "Warehouse Management", "➕ Add warehouse", second="🔁 Add transfer")
+        if move:
+            add_transfer(company_id, warehouses, own_lines(warehouses, lines))
+        elif add:
+            open_form(company_id, {}, warehouses, lines, transfers)
+    else:
+        top_bar(company_id, "Warehouse Management")
 
     low = len({x["product_id"] for x in low_lines(lines)})
     pending = sum(t["status"] == "Requested" for t in transfers)
@@ -101,83 +88,29 @@ def warehouse_page(company_id):
     if alerts:
         st.warning(". ".join(alerts) + ".", icon="⚠️")
 
-    titles = ["Overview"] + (["All Warehouses"] if edit else []) + ["Stock Overview"] + (
-        ["Transfers"] if edit else []) + ["Stock Control & Reports"]
-    view = section(titles, "warehouse")
-    if view == "All Warehouses":
-        directory(company_id, warehouses, lines, transfers)
+    if section(["Warehouse", "Transfer"], "warehouse") == "Transfer":
+        transfer_tab(company_id, warehouses, transfers)
         return
-
-    if view == "Overview":      # all warehouses, movements of the last 30 days
-        moves = inv.get_movements(company_id, date.today() - timedelta(days=30), date.today())
-        overview(warehouses, lines, transfers, moves, "All warehouses")
-        return
-
-    # these tabs show one warehouse: the manager's own, or the one the owner picks
-    chosen = my_warehouse(warehouses)
-    if not chosen:
-        return
-    place = chosen["name"]
-    shown = [x for x in lines if x["warehouse_id"] == chosen["warehouse_id"]]
-    if view == "Stock Overview":
-        stock(company_id, place, shown)
-        return
-
-    c1, c2 = st.columns(2)
-    start = c1.date_input("From", date.today() - timedelta(days=30), key="mv_from")
-    end = c2.date_input("To", date.today(), key="mv_to")
-    if start > end:
-        st.warning("The 'From' date must be on or before the 'To' date.")
-        return
-    st.caption("Dates filter movements and transfers. Stock figures are as of now.")
-    moves = [r for r in inv.get_movements(company_id, start, end) if r["Warehouse"] == place]
-
-    if view == "Transfers":
-        transfer_tab(company_id, warehouses, lines, transfers, place, start, end)
-    else:
-        if edit:
-            holds(company_id, lines, place)
-        reports(warehouses, shown, moves)
+    active = sum(bool(w["is_active"]) for w in warehouses)
+    kpi_cards([("Total warehouses", len(warehouses)), ("Active warehouses", active),
+               ("Inactive warehouses", len(warehouses) - active)])
+    directory(company_id, warehouses, lines, transfers, edit)
+    chosen = st.session_state.pop("warehouse_edit", None)
+    for w in warehouses:
+        if w["warehouse_id"] == chosen:
+            open_form(company_id, w, warehouses, lines, transfers)
 
 
-def my_warehouse(warehouses):
-    """The owner picks any warehouse. A manager gets only the ones they manage."""
+def my_warehouses(warehouses):
+    """The owner works with every warehouse, a manager with the ones they manage."""
     user = st.session_state["user"]
-    owner = user["role"] == "Admin"
-    mine = {w["warehouse_id"]: w for w in warehouses if owner or w["manager_id"] == user["user_id"]}
-    if not mine:
-        st.info("Add a warehouse first." if owner else "No warehouse is assigned to you. Ask the owner to "
-                "choose you as its manager.")
-        return None
-    if not owner and len(mine) == 1:
-        chosen = next(iter(mine.values()))
-        st.subheader(chosen["name"], anchor=False)
-        return chosen
-    return mine[st.selectbox("Warehouse", list(mine), format_func=lambda i: mine[i]["name"], key="wh_one")]
+    return {w["warehouse_id"]: w for w in warehouses
+            if user["role"] == "Admin" or w["manager_id"] == user["user_id"]}
 
 
-def overview(warehouses, lines, transfers, moves, place):
-    here = {w["warehouse_id"] for w in warehouses if place in ("All warehouses", w["name"])}
-    mine = [w for w in warehouses if w["warehouse_id"] in here]
-    kpi_cards([("Total warehouses", len(mine)), ("Active warehouses", sum(bool(w["is_active"]) for w in mine)),
-               ("Total stock", f"{total(lines, 'stock'):,.0f}")])
-    kpi_cards([("Total stock value", short_money(sum(map(worth, lines)))),
-               ("Low-stock products", len({x["product_id"] for x in low_lines(lines)})),
-               ("Pending transfers", sum(t["status"] == "Requested" and (
-                   place == "All warehouses" or bool(here & {t["from_id"], t["to_id"]})) for t in transfers))])
-    a, b = st.columns(2)
-    bar(a.container(border=True), "Stock value by warehouse (₹)", top(grouped(lines, "warehouse", worth)))
-    bar(b.container(border=True), "Available, reserved and damaged",
-        {k.title(): total(lines, k) for k in ("available", "reserved", "damaged")}, [BLUE, AMBER, RED])
-    bar(a.container(border=True), "Top 10 products by stock",
-        top(grouped(lines, "product", lambda x: x["stock"]), 10))
-    bar(b.container(border=True), "Stock quantity by warehouse",
-        top(grouped(lines, "warehouse", lambda x: x["stock"])))
-    st.subheader("Recent stock movements")
-    st.dataframe(moves[:10], hide_index=True, use_container_width=True)
-    st.subheader("Low-stock alerts")
-    st.dataframe([{**stock_row(x), "Minimum": x["minimum"]} for x in low_lines(lines)],
-                 hide_index=True, use_container_width=True)
+def own_lines(warehouses, lines):
+    mine = my_warehouses(warehouses)
+    return [x for x in lines if x["warehouse_id"] in mine]
 
 
 def blocked(w, lines, transfers):
@@ -318,11 +251,26 @@ def warehouse_form(company_id, w, warehouses, lines, transfers):
 
 
 @st.dialog("Warehouse view", width="large")
-def view_warehouse(company_id, w, row, lines):
+def view_warehouse(company_id, w, row, lines, transfers, edit):
     for label, value in row.items():
         st.write(f"**{label}:** {value}")
     st.divider()
     layout(company_id, w, lines)
+    if not edit:
+        return
+    left, right = st.columns(2)
+    if left.button("Edit", key=f"edit_{w['warehouse_id']}", width="stretch"):
+        # one window cannot open another, so the page opens the edit form after closing this one
+        st.session_state["warehouse_edit"] = w["warehouse_id"]
+        st.rerun()
+    if right.button("Deactivate" if w["is_active"] else "Activate", key=f"status_{w['warehouse_id']}",
+                    width="stretch"):
+        if w["is_active"] and blocked(w, lines, transfers):
+            st.warning(BUSY)
+        elif inv.rename_warehouse(company_id, w, {"name": w["name"], "is_active": int(not w["is_active"])}):
+            done("Warehouse status changed.")
+        else:
+            st.error("Could not change the status. Please try again.")
 
 
 def print_table(title, table):
@@ -349,14 +297,14 @@ def export_row(table, name="warehouses", title="Warehouses"):
         print_table(title, plain)
 
 
-def directory(company_id, warehouses, lines, transfers):
+def directory(company_id, warehouses, lines, transfers, edit):
     staff = inv.staff_names(company_id)
-    left, right = st.columns([4, 1], vertical_alignment="bottom")
-    term = left.text_input("🔍 Search by code, name, location or manager", key="list_term").strip().casefold()
-    with right.popover("Filters", width="stretch"):
+    search_box, from_box, to_box, more = st.columns([3, 1.3, 1.3, 1], vertical_alignment="bottom")
+    term = search_box.text_input("🔍 Search by code, name, location or manager", key="list_term").strip().casefold()
+    start = from_box.date_input("From", None, key="list_from")
+    end = to_box.date_input("To", None, key="list_to")
+    with more.popover("Filters", width="stretch"):
         place = st.selectbox("Warehouse", ["All warehouses"] + [w["name"] for w in warehouses], key="list_place")
-        start = st.date_input("From", None, key="list_from")
-        end = st.date_input("To", None, key="list_to")
         status = st.selectbox("Status", ["All", "Active", "Inactive"], key="list_status")
         column = st.selectbox("Sort by", ["Code", "Warehouse", "Location", "Manager", "Products",
                                           "Stock value", "Status"], key="list_sort")
@@ -383,7 +331,7 @@ def directory(company_id, warehouses, lines, transfers):
     found.sort(key=lambda f: f[2] if column == "Stock value" else f[1][column] if column == "Products"
                else str(f[1][column]).casefold(), reverse=order == "Descending")
 
-    widths = [1, 1.6, 1.6, 1.3, 1, 1.3, 0.9, 3.2]
+    widths = [1, 1.6, 1.6, 1.3, 1, 1.3, 0.9, 1]
     for cell, label in zip(st.columns(widths), [*found[0][1], "Action"]):
         cell.markdown(f"**{label}**")
     for w, row, _ in found:
@@ -391,18 +339,8 @@ def directory(company_id, warehouses, lines, transfers):
         cells = st.columns(widths, vertical_alignment="center")
         for cell, value in zip(cells, row.values()):
             cell.write(str(value))
-        view, edit, change = cells[-1].columns([1, 1, 1.5])
-        if view.button("View", key=f"view_{key}"):
-            view_warehouse(company_id, w, row, lines)
-        if edit.button("Edit", key=f"edit_{key}"):
-            open_form(company_id, w, warehouses, lines, transfers)
-        if change.button("Deactivate" if w["is_active"] else "Activate", key=f"status_{key}"):
-            if w["is_active"] and blocked(w, lines, transfers):
-                st.warning(BUSY)
-            elif inv.rename_warehouse(company_id, w, {"name": w["name"], "is_active": int(not w["is_active"])}):
-                done("Warehouse status changed.")
-            else:
-                st.error("Could not change the status. Please try again.")
+        if cells[-1].button("View", key=f"view_{key}"):
+            view_warehouse(company_id, w, row, lines, transfers, edit)
     export_row([row for _, row, _ in found])
 
 
@@ -417,69 +355,6 @@ def layout(company_id, w, lines):
         first = rows[0]
         st.markdown(f"**{rack}** · {first.get('rack_code') or '-'} · {first.get('floor') or 'Floor not set'}")
         st.caption(f"Stored product categories: {categories_on(lines, w['warehouse_id'], rack)}")
-
-
-def stock_row(x):
-    return {"Warehouse": x["warehouse"], "Product": x["product"], "Packaging Type": x["packaging_type"], "Stock": x["stock"],
-            "Damaged": x["damaged"], "Reserved": x["reserved"], "Available": x["available"]}
-
-
-def stock_row(x):
-    return {"Product": x["product"], "SKU": x["sku"], "Warehouse": x["warehouse"], "Rack": x["rack"],
-            "Total stock": x["stock"], "Reserved": x["reserved"], "Damaged": x["damaged"],
-            "Available": x["available"], "Stock value": round(worth(x), 2)}
-
-
-def period(title, key):
-    """A list heading with its own From and To, both today at first."""
-    head, left, right = st.columns([3, 1, 1], vertical_alignment="bottom")
-    head.subheader(title, anchor=False)
-    start = left.date_input("From", date.today(), key=f"{key}_from")
-    end = right.date_input("To", date.today(), key=f"{key}_to")
-    if start > end:
-        st.warning("The 'From' date must be on or before the 'To' date.")
-        return None
-    return start, end
-
-
-def listing(title, table, name, empty):
-    if not table:
-        st.info(empty)
-        return
-    list_view(table, f"wh_{name}_{title}", name, title)
-
-
-def stock(company_id, place, lines):
-    with st.container(border=True):
-        dates = period("Current inventory", "inv")
-        if dates:
-            moved = {}
-            for r in inv.get_movements(company_id, *dates):
-                if r["Warehouse"] == place:
-                    counts = moved.setdefault(r["Product"], [0.0, 0.0])
-                    counts[r["Quantity"] < 0] += abs(r["Quantity"])
-            st.caption("Stock figures are as of now. Received and Dispatched cover the chosen dates.")
-            listing(f"{place} - Current inventory", [{
-                "Product": x["product"], "SKU": x["sku"], "Rack": x["rack"].split(" / ")[0],
-                "Total stock": x["stock"], "Reserved": x["reserved"], "Damaged": x["damaged"],
-                "Available": x["available"], "Packaging Type": x["packaging_type"],
-                "Received": moved.get(x["product"], [0.0, 0.0])[0],
-                "Dispatched": moved.get(x["product"], [0.0, 0.0])[1],
-                "Stock value": round(worth(x), 2)} for x in lines], "current_inventory",
-                "No products in this warehouse yet.")
-
-    for title, key, wanted in (("Received stock", "received", lambda q: q > 0),
-                               ("Dispatched stock", "dispatched", lambda q: q < 0),
-                               ("Stock movement history", "movements", lambda q: True)):
-        with st.container(border=True):
-            dates = period(title, key)
-            if not dates:
-                continue
-            table = [{"Date": r["Date"], "Product": r["Product"], "Type": r["Type"], "Reference": r["Reference"],
-                      "Quantity": r["Quantity"] if key == "movements" else abs(r["Quantity"])}
-                     for r in inv.get_movements(company_id, *dates)
-                     if r["Warehouse"] == place and wanted(r["Quantity"])]
-            listing(f"{place} - {title}", table, key, "No records for these dates.")
 
 
 @st.dialog("Add transfer")
@@ -510,102 +385,65 @@ def add_transfer(company_id, warehouses, lines):
             st.error("Could not send the request.")
 
 
-def transfer_tab(company_id, warehouses, lines, transfers, place, start, end):
+@st.dialog("Transfer")
+def view_transfer(company_id, transfer_id, details, can_answer):
+    for label, value in details.items():
+        st.write(f"**{label}:** {value}")
+    if not can_answer:
+        return
+    left, right = st.columns(2)
+    if left.button("✅ Approve", key=f"approve_{transfer_id}", width="stretch"):
+        finish(inv.decide_transfer(company_id, transfer_id, True, date.today()))
+    if right.button("❌ Reject", key=f"reject_{transfer_id}", width="stretch"):
+        finish(inv.decide_transfer(company_id, transfer_id, False, date.today()))
+
+
+def transfer_tab(company_id, warehouses, transfers):
     names = {w["warehouse_id"]: w["name"] for w in warehouses}
     admin = st.session_state["user"]["role"] == "Admin"
-    here = [t for t in transfers if place == "All warehouses"
-            or place in (names.get(t["from_id"], inv.UNASSIGNED), names.get(t["to_id"]))]
-    dated = [t for t in here if str(start) <= str(t["created_at"])[:10] <= str(end)]
-    count = lambda status: sum(t["status"] == status for t in dated)
-    kpi_cards([("Total transfers", len(dated)), ("Pending approval", count("Requested")),
-               ("Completed", count("Approved")), ("Rejected", count("Rejected"))])
-    if st.button("➕ Add transfer", type="primary"):
-        add_transfer(company_id, warehouses, [x for x in lines if x["warehouse"] == place])
-    # Pending requests stay answerable whatever the date filter says.
-    waiting = {t["transfer_id"]: t for t in here if t["status"] == "Requested"}
-    if waiting and admin:
-        st.subheader("Approve or reject")
-        picked = st.selectbox("Request", list(waiting), format_func=lambda i: (
-            f"TRF{i:03d} {waiting[i]['product_name']}: {float(waiting[i]['quantity']):g} from "
-            f"{names.get(waiting[i]['from_id'], inv.UNASSIGNED)} to {names.get(waiting[i]['to_id'])}"))
-        a, b = st.columns(2)
-        if a.button("✅ Approve"):
-            finish(inv.decide_transfer(company_id, picked, True, date.today()))
-        if b.button("❌ Reject"):
-            finish(inv.decide_transfer(company_id, picked, False, date.today()))
-    rows = {t["transfer_id"]: {
-        "Transfer ID": f"TRF{t['transfer_id']:03d}", "Date": str(t["created_at"])[:10], "Product": t["product_name"],
-        "From": names.get(t["from_id"], inv.UNASSIGNED), "To": names.get(t["to_id"], "-"),
-        "Quantity": float(t["quantity"]), "Status": "Pending" if t["status"] == "Requested" else t["status"],
-        "Requested by": t["asked_by"] or "-", "Answered by": t["answered_by"] or "-"} for t in dated}
-    show_table("Transfer history", list(rows.values()), "transfers")
-    picked = st.selectbox("View transfer", list(rows), index=None, format_func=lambda i: rows[i]["Transfer ID"])
-    if picked:
-        st.table({**rows[picked], "Note": next(t["note"] for t in dated if t["transfer_id"] == picked) or "-"})
+    mine = my_warehouses(warehouses)
+    if not admin:
+        transfers = [t for t in transfers if t["from_id"] in mine or t["to_id"] in mine]
+    transfers = sorted(transfers, key=lambda t: t["transfer_id"], reverse=True)     # newest first
+    rows = [{"Transfer ID": f"TRF{t['transfer_id']:03d}", "Date": str(t["created_at"])[:10],
+             "Product": t["product_name"], "From": names.get(t["from_id"], inv.UNASSIGNED),
+             "To": names.get(t["to_id"], "-"), "Quantity": float(t["quantity"]),
+             "Status": "Pending" if t["status"] == "Requested" else t["status"],
+             "Requested by": t["asked_by"] or "-", "Answered by": t["answered_by"] or "-"} for t in transfers]
+    if not rows:
+        kpi_cards([("Total transfers", 0), ("Pending approval", 0), ("Completed", 0), ("Rejected", 0)])
+        st.info("No transfers yet.")
+        return
 
+    def boxes(columns, table):
+        place_box, from_box, to_box = columns
+        place = place_box.selectbox("Warehouse", ["All warehouses"] + [w["name"] for w in mine.values()],
+                                    key="tr_place")
+        start = from_box.date_input("From", None, key="tr_from")
+        end = to_box.date_input("To", None, key="tr_to")
+        keep = pd.Series(True, index=table.index)
+        if place != "All warehouses":
+            keep &= (table["From"] == place) | (table["To"] == place)
+        if start:
+            keep &= table["Date"] >= str(start)
+        if end:
+            keep &= table["Date"] <= str(end)
+        return table[keep]
 
-def hold_rows(company_id, lines):
-    places = {(x["product_id"], x["warehouse_id"]): x["warehouse"] for x in lines}
-    return [{"No": r["hold_id"], "Product": r["product_name"],
-             "Warehouse": places.get((r["product_id"], r["warehouse_id"]), "-"), "Type": r["kind"],
-             "Quantity": float(r["quantity"]), "Reason": r["note"] or "", "Date": str(r.get("created_at", ""))[:10]}
-            for r in inv.get_holds(company_id)]
+    def totals(table):
+        count = lambda status: int((table["Status"] == status).sum())
+        kpi_cards([("Total transfers", len(table)), ("Pending approval", count("Pending")),
+                   ("Completed", count("Approved")), ("Rejected", count("Rejected"))])
 
+    def actions(i):
+        t = transfers[i]
+        return [("View", lambda: view_transfer(company_id, t["transfer_id"], {**rows[i], "Note": t["note"] or "-"},
+                                               admin and t["status"] == "Requested"))]
 
-def holds(company_id, lines, place):
-    st.subheader("Damaged and reserved stock")
-    rows = [r for r in hold_rows(company_id, lines) if place in ("All warehouses", r["Warehouse"])]
-    show_table("Damaged and reserved stock", rows, "holds")
-    st.caption("Held stock is left out of 'available' and cannot be sold until released.")
-    sources = [x for x in lines if x["available"] > 0 and place in ("All warehouses", x["warehouse"])]
-    with st.expander("Mark stock as damaged or reserved"):
-        if sources:
-            labels = {n: f"{x['product']} - {x['warehouse']} (available {x['available']:g})"
-                      for n, x in enumerate(sources)}
-            source = sources[st.selectbox("Product", list(labels), format_func=labels.get, key="hold_item")]
-            kind = st.selectbox("Mark as", ["Damaged", "Reserved"])
-            amount = st.number_input("Quantity to mark", min_value=0.0, format="%g")
-            note = st.text_input("Reason", max_chars=300).strip()
-            if st.button("Save", disabled=not (amount and note)):
-                finish(inv.add_hold(company_id, source["product_id"], source["warehouse_id"], kind, amount, note))
-    by_no = {r["No"]: r for r in rows}
-    old = st.selectbox("Update or release a record", list(by_no), index=None,
-                       format_func=lambda i: f"#{i} {by_no[i]['Product']} {by_no[i]['Type']}")
-    if old:
-        amount = st.number_input("New quantity", min_value=0.0, value=by_no[old]["Quantity"], key=f"hq_{old}")
-        note = st.text_input("New reason", by_no[old]["Reason"], max_chars=300, key=f"hn_{old}").strip()
-        a, b = st.columns(2)
-        if a.button("Update record", disabled=not (amount and note)):
-            finish(inv.edit_hold(company_id, old, amount, note))
-        if b.button("Release"):
-            inv.release_hold(company_id, old)
-            done("Stock released.")
+    def unfiltered():
+        state = st.session_state
+        return (state.get("tr_place") in (None, "All warehouses")
+                and not state.get("tr_from") and not state.get("tr_to"))
 
-
-def reports(warehouses, lines, moves):
-    st.subheader("Warehouse reports")
-    report = st.selectbox("Report", ["Stock valuation", "Inventory by warehouse", "Low stock", "Stock movement",
-                                     "Damaged stock", "Reserved stock", "Warehouse performance"])
-    st.caption("Value is stock × the product's current purchase price.")
-    everything = sum(map(worth, lines))
-    groups = {}
-    for x in lines:
-        groups.setdefault(x["warehouse"], []).append(x)
-    if report == "Stock valuation":
-        table = [{"Warehouse": k, "Products": len(g), "Stock value": round(sum(map(worth, g)), 2),
-                  "Damaged value": round(sum(x["damaged"] * x["rate"] for x in g), 2)}
-                 for k, g in sorted(groups.items())]
-    elif report == "Stock movement":
-        table = moves
-    elif report == "Warehouse performance":
-        table = [{"Warehouse": k, "Products": len(g), "Total stock": total(g, "stock"),
-                  "Share of value %": round(100 * sum(map(worth, g)) / everything, 1) if everything else 0.0,
-                  "Sellable %": round(100 * total(g, "available") / total(g, "stock"), 1) if total(g, "stock") else 0.0,
-                  "Sold in period": -sum(r["Quantity"] for r in moves if r["Warehouse"] == k and r["Type"] == "Sale")}
-                 for k, g in sorted(groups.items())]
-    else:
-        keep = {"Low stock": low_lines(lines), "Damaged stock": [x for x in lines if x["damaged"]],
-                "Reserved stock": [x for x in lines if x["reserved"]]}.get(report, lines)
-        table = [{**stock_row(x), **({"Minimum": x["minimum"]} if report == "Low stock" else {})}
-                 for x in sorted(keep, key=lambda x: (x["warehouse"], x["product"]))]
-    show_table(report, table, "warehouse_report")
+    list_view(rows, "transfers", "transfers", "Transfers", actions=actions,
+              bar=([3, 2, 1.3, 1.3, 1], boxes), summary=totals, filters_last=True, latest=unfiltered)

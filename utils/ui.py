@@ -191,7 +191,7 @@ def _cell(value):
     return f"{value:,.2f}" if isinstance(value, float) else str(value)
 
 
-def list_view(table, key, name, title, actions=None, make_pdf=None, select=False, pick=None, bar=None, summary=None):
+def list_view(table, key, name, title, actions=None, make_pdf=None, select=False, pick=None, bar=None, summary=None, search=True, filters_last=False, latest=None):
     """The list layout used everywhere: search and filters, one row per record, then the export buttons.
 
     table is a DataFrame or a list of dicts. actions(i) returns [(label, function), ...] for record i.
@@ -205,12 +205,12 @@ def list_view(table, key, name, title, actions=None, make_pdf=None, select=False
     top = st.empty() if summary else None
     if bar:
         columns = st.columns(bar[0], vertical_alignment="bottom")
-        left, right = columns[0], columns[-2]
+        left, right = columns[0], columns[-1] if filters_last or not search else columns[-2]
     elif pick:
         left, middle, right = st.columns([3, 2, 1], vertical_alignment="bottom")
     else:
         left, right = st.columns([4, 1], vertical_alignment="bottom")
-    term = left.text_input("🔍 Search", key=f"{key}_find").strip().casefold()
+    term = left.text_input("🔍 Search", key=f"{key}_find").strip().casefold() if search else ""
     if pick:
         values = sorted(set(table[pick[0]]), key=str.casefold)
         chosen = middle.selectbox(pick[1], ["All", *values], key=f"{key}_pick")
@@ -220,12 +220,16 @@ def list_view(table, key, name, title, actions=None, make_pdf=None, select=False
         column = st.selectbox("Sort by", [AS_SHOWN, *table.columns], key=f"{key}_sort")
         order = st.selectbox("Order", ["Ascending", "Descending"], key=f"{key}_order", disabled=column == AS_SHOWN)
     if bar:
-        table = bar[1](columns[1:-2] + columns[-1:], table)
+        rest = [c for n, c in enumerate(columns) if c is not right and (n or not search)]
+        table = bar[1](rest, table)
     if term and not table.empty:
         table = table[table.apply(lambda r: term in " ".join(map(_cell, r)).casefold(), axis=1).astype(bool)]
     if summary:
         with top.container():
             summary(table)
+    if latest and not term and latest() and len(table) > 10:     # latest() is True when no filter is set
+        table = table.head(10)
+        st.caption("Showing the last 10 entries. Search or filter to see older ones.")
     if table.empty:
         st.info("Nothing found.")
         return []
