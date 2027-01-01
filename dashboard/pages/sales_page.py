@@ -1,4 +1,4 @@
-from utils.ui import list_view, can
+from utils.ui import instant, list_view, can
 from datetime import date
 
 import streamlit as st
@@ -59,6 +59,7 @@ def invoice_button(company_id, bill, place):
                        on_click="ignore", key=f"invoice_{place}_{number}")
 
 
+@instant
 def new_sale(company_id):
     last = st.session_state.get(f"last_sale_{company_id}")
     if last:
@@ -194,7 +195,7 @@ def new_sale(company_id):
                                  "quantity": wanted, "serials": serials, **line})
                 st.session_state["sale_n"] = n + 1     # empties the boxes
                 st.session_state.pop(f"last_sale_{company_id}", None)
-                st.rerun()
+                st.rerun(scope="fragment")
 
     if not cart:
         return
@@ -212,7 +213,7 @@ def new_sale(company_id):
             col1.caption("S/N: " + ", ".join(item["serials"]))
         if col3.button("❌", key=f"sale_remove_{number}"):
             cart.pop(number)
-            st.rerun()
+            st.rerun(scope="fragment")
     total = round(total, 2)
     st.caption(f"No. of items: {len(cart)}")
     st.subheader(f"Total: ₹{total:,.2f}")

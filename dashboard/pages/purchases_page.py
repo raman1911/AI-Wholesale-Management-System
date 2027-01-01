@@ -1,4 +1,4 @@
-from utils.ui import list_view, can
+from utils.ui import instant, list_view, can
 from datetime import date
 from urllib.parse import quote
 
@@ -115,7 +115,7 @@ def show_items(items, products, key):
             col3.write(f"× ₹{item['rate']:,.2f} = ₹{amount:,.2f}")
         if col4.button("❌", key=f"{key}_{number}"):
             items.pop(number)
-            st.rerun()
+            st.rerun(scope="fragment")
     st.caption(f"No. of items: {len(items)}")
     st.subheader(f"Expected bill amount: ₹{total:,.2f}")
     if missing:
@@ -143,6 +143,7 @@ def order_entry(company_id):
     (new_order if mode == "Order slip" else opening_bill)(company_id)
 
 
+@instant
 def opening_bill(company_id):
     last_id = st.session_state.get(f"last_opening_{company_id}")
     if last_id:
@@ -180,7 +181,7 @@ def opening_bill(company_id):
                 items.append({"product_id": product["product_id"], "product_name": pack_label(product),
                               "unit": product.get("unit"), "quantity": show_quantity(quantity)})
             st.session_state["open_n"] = n + 1
-            st.rerun()
+            st.rerun(scope="fragment")
     if not items:
         return
 
@@ -201,6 +202,7 @@ def opening_bill(company_id):
 
 # ---------- make a order slip ----------
 
+@instant
 def new_order(company_id):
     products = active(get_products(company_id))
     suppliers = active(get_suppliers(company_id))
@@ -246,7 +248,7 @@ def new_order(company_id):
         supplier = next((d for d in suppliers if d["supplier_id"] == cart["supplier_id"]), None)
         if supplier is None or st.button("Clear items / change supplier"):
             items.clear()
-            st.rerun()
+            st.rerun(scope="fragment")
         st.info(f"Supplier: {supplier['company_name']}")
     else:
         supplier = by_name.get(name)
@@ -277,7 +279,7 @@ def new_order(company_id):
                 items.append({"product_id": product["product_id"], "product_name": pack_label(product),
                               "unit": product.get("unit"), "quantity": show_quantity(quantity)})
             st.session_state.pop(f"last_order_{company_id}", None)
-            st.rerun()
+            st.rerun(scope="fragment")
 
     if not items:
         return

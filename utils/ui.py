@@ -2,7 +2,9 @@
 from utils.rules import by_label
 import io
 import json
+import functools
 import pandas as pd
+from database.core_db import DatabaseError
 import re
 import seaborn as sns
 import streamlit as st
@@ -552,3 +554,19 @@ def keep(prefixes):
     for name in list(st.session_state):
         if str(name).startswith(prefixes):
             st.session_state[name] = st.session_state[name]
+
+
+def instant(page):
+    """Makes the buttons and boxes of one entry screen rerun only that screen,
+    not the sidebar, top bar and the rest of the page."""
+    @functools.wraps(page)
+    def screen(company_id):
+        from authentication.login import check_session     # here, to avoid a circular import
+        # the login is still checked while only this screen is rerunning
+        if time.time() - st.session_state.get("last_seen", 0) > 30:
+            check_session()
+        try:
+            page(company_id)
+        except DatabaseError as error:
+            st.error(f"We could not load or save your data. {error}", icon="⚠️")
+    return st.fragment(screen)
