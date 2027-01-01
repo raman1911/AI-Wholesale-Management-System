@@ -9,7 +9,7 @@ from utils.ui import can, section, setup_alert
 from utils.dashboard_charts import kpi_cards, top_bar
 
 PAGE = "Product Setup"
-PACKAGING_GROUPS = ["Count", "Weight", "Volume", "Length", "Other"]
+UNIT_TYPES = ["Count", "Weight", "Volume", "Length", "Other"]
 
 
 def done(message):
@@ -188,18 +188,11 @@ def brand_form(company_id):
 def packaging_type_form(company_id):
     name = st.text_input("Packaging type name *", max_chars=20, placeholder="Packet", key="packaging_type_new").strip()
     symbol = st.text_input("Symbol *", max_chars=10, placeholder="pkt", key="packaging_type_symbol").strip()
-    saved = [u["type_group"] for u in inv.get_packaging_types(company_id) if u.get("type_group")]
-    types = list({t.casefold(): t for t in PACKAGING_GROUPS + saved}.values())      # no repeats
-    kind = st.selectbox("Type *", types, index=None, accept_new_options=True, key="packaging_type_group",
-                        placeholder="Choose a type or type a new one")
-    kind = (kind or "").strip()
     if st.button("Save packaging type", type="primary"):
-        if not name or not symbol or not kind:
-            st.warning("Enter the packaging type name, symbol and type.")
-        elif len(kind) > 30:
-            st.warning("Keep the type within 30 characters.")
+        if not name or not symbol:
+            st.warning("Enter the packaging type name and symbol.")
         elif inv.add_row("packaging_types", {"company_id": company_id, "name": name, "symbol": symbol,
-                                   "type_group": kind, "is_active": 1}):
+                                             "is_active": 1}):
             done("Packaging type saved.")
         else:
             st.error("Could not save. This packaging type may already exist.")
@@ -210,7 +203,7 @@ def unit_form(company_id):
     name = st.text_input("Unit name *", max_chars=20, placeholder="Kilogram", key="unit_new").strip()
     symbol = st.text_input("Symbol *", max_chars=10, placeholder="kg", key="unit_symbol").strip()
     saved = [u["unit_type"] for u in inv.get_measure_units(company_id) if u.get("unit_type")]
-    types = list({t.casefold(): t for t in PACKAGING_GROUPS + saved}.values())      # no repeats
+    types = list({t.casefold(): t for t in UNIT_TYPES + saved}.values())      # no repeats
     kind = st.selectbox("Type *", types, index=None, accept_new_options=True, key="unit_type",
                         placeholder="Choose a type or type a new one")
     kind = (kind or "").strip()
@@ -267,6 +260,41 @@ def record_list(company_id, label, records, table, key, can_edit, on_add, on_edi
     export_row([r[1] for r in found], table, label)
 
 
+@st.dialog("Product details", width="large")
+def product_popup(row):
+    for title, value in row.items():
+        st.write(f"**{title}:** {value}")
+
+
+def product_list(products, symbols):
+    """Newest first, one line per product with a View button, then the export buttons."""
+    rows = product_rows(products, symbols)
+    rows = [{"No": len(rows) - n, **row} for n, row in enumerate(rows)]
+    left, right = st.columns([4, 1], vertical_alignment="bottom")
+    term = left.text_input("🔍 Search product, category or brand", key="find_linked").strip().casefold()
+    with right.popover("Filters", width="stretch"):
+        category = st.selectbox("Category", ["All"] + sorted({r["Category"] for r in rows}), key="linked_category")
+        brand = st.selectbox("Brand", ["All"] + sorted({r["Brand"] for r in rows}), key="linked_brand")
+    found = [r for r in rows if category in ("All", r["Category"]) and brand in ("All", r["Brand"])
+             and term in " ".join(str(r[c]) for c in ("Product", "Category", "Subcategory", "Brand")).casefold()]
+    if not found:
+        st.info("Nothing matches your search." if rows else "No products added yet.")
+        return
+    if not term and category == "All" and brand == "All" and len(found) > 10:
+        found = found[:10]
+        st.caption("Showing the last 10 entries. Search or filter to see older ones.")
+    widths = [0.6, 2, 1.3, 1.3, 1.1, 1.3, 0.8, 1]
+    for cell, title in zip(st.columns(widths), [*found[0], "Action"]):
+        cell.markdown(f"**{title}**")
+    for row in found:
+        cells = st.columns(widths, vertical_alignment="center")
+        for cell, value in zip(cells, row.values()):
+            cell.write(str(value))
+        if cells[-1].button("View", key=f"linked_{row['No']}"):
+            product_popup(row)
+    export_row(found, "linked_products", "Linked products")
+
+
 def product_setup_page(company_id):
     message = st.session_state.pop("setup_message", None)
     if message:
@@ -298,11 +326,8 @@ def product_setup_page(company_id):
         kpi_cards([("Categories", len(mains)), ("Subcategories", len(categories) - len(mains)),
                    ("Brands", len(brands)), ("Packaging Types", len(packaging_types)),
                    ("Units", len(measure_units))])
-        head, choice = st.columns([4, 1], vertical_alignment="bottom")
-        head.subheader("Linked products", anchor=False)
-        count = choice.selectbox("Show", [5, 10, 25, "All"], key="recent_count")
-        table_or_note(product_rows(products if count == "All" else products[:count], symbols),
-                      "No products added yet.")
+        st.subheader("Linked products", anchor=False)
+        product_list(products, symbols)
     elif view == "Category":
         records = []
         for c in mains:
@@ -326,7 +351,7 @@ def product_setup_page(company_id):
         for u in packaging_types:
             _, items = linked("packaging_type", u["name"])
             records.append((u, {"Packaging Type": u["name"], "Symbol": u.get("symbol") or "-",
-                                "Type": u.get("type_group") or "-", "Products": len(items), "Status": status(u)},
+                                "Products": len(items), "Status": status(u)},
                             None, product_rows(items, symbols)))
         record_list(company_id, "Packaging Type", records, "packaging_types", "packaging_type_id", can_edit,
                     lambda: packaging_type_form(company_id))
