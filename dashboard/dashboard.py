@@ -82,20 +82,20 @@ def open_page(name):
 
 def account_menu(user):
     st.sidebar.divider()
-    st.sidebar.caption("ACCOUNT & SETTINGS")
-    if can("Company Settings") and st.sidebar.button("🏢 Company Settings", width="stretch"):
-        company_popup(user)
-    if st.sidebar.button("🔐 Login Settings", width="stretch"):
-        login_popup(user)
-    if user["role"] == "Admin":      # a backup holds the whole company, so only the owner
-        if st.sidebar.button("💾 Create Backup", width="stretch"):
-            st.session_state.pop("backup_file", None)
-            backup_popup(user)
-        if st.sidebar.button("📥 Import Backup", width="stretch"):
-            import_popup(user)
-    st.sidebar.button("🚪 Logout", on_click=logout, width="stretch")
-    if can("Deactivate Account") and st.sidebar.button("⛔ Deactivate Account", width="stretch"):
-        deactivate_popup(user)
+    with st.sidebar.expander("ACCOUNT & SETTINGS"):      # closed until clicked
+        if can("Company Settings") and st.button("🏢 Company Settings", width="stretch"):
+            company_popup(user)
+        if st.button("🔐 Login Settings", width="stretch"):
+            login_popup(user)
+        if user["role"] == "Admin":      # a backup holds the whole company, so only the owner
+            if st.button("💾 Create Backup", width="stretch"):
+                st.session_state.pop("backup_file", None)
+                backup_popup(user)
+            if st.button("📥 Import Backup", width="stretch"):
+                import_popup(user)
+        st.button("🚪 Logout", on_click=logout, width="stretch")
+        if can("Deactivate Account") and st.button("⛔ Deactivate Account", width="stretch"):
+            deactivate_popup(user)
     if st.session_state.pop("open_password", False):
         password_popup(user)
 
