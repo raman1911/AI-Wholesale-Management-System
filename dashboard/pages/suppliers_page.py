@@ -1,12 +1,10 @@
 from utils.rules import label, clean
 from utils.ui import can
-from database.purchases_db import get_bills
-from dashboard.pages.purchases_page import bill_popup
 from database.products_db import get_products
 import re
 from database import purchases_db as db
 from database.purchases_db import get_suppliers, save_supplier
-from utils.ui import bar, card, top
+from utils.ui import card
 import streamlit as st
 from dashboard.pages.warehouse_page import export_row
 from utils.ui import find_changes, save_history, show_history, status_form
@@ -21,8 +19,7 @@ from services.purchase_service import add_payments
 from utils.ui import bill_payment
 import pandas as pd
 from utils.ui import setup_alert
-from datetime import date, timedelta
-from utils.dashboard_charts import trend_chart, VIOLET, RED
+from datetime import date
 
 
 INACTIVE_REASONS = ["Stopped supplying", "Poor quality", "Price too high", "Payment dispute", "Business closed"]
@@ -57,32 +54,6 @@ def status_of(d):
     return "Inactive" if d.get("is_active") == 0 else "Active"
 
 
-def pending_bills(company_id, suppliers):
-    """Every bill with what is left and its due date (bill date + the supplier's payment terms)."""
-    terms = {d["supplier_id"]: re.search(r"\d+", d.get("payment_terms") or "") for d in suppliers}
-    bills = []
-    for b in get_bills(company_id):
-        days = terms.get(b["supplier_id"])
-        left = round(float(b["total"]) - float(b["paid"]), 2)
-        bills.append({**b, "paid": float(b["paid"]), "left": left,
-                      "due_date": b["bill_date"] + timedelta(days=int(days.group()) if days else 0)})
-    return bills
-
-
-def monthly_chart(rows):
-    """Purchases and payments for the last 12 months that have entries."""
-    data = rows[rows.type.isin(["Bill", "Charges", "Payment"])]
-    if data.empty:
-        st.info("No purchases yet.")
-        return
-    months = pd.to_datetime(data.day).dt.to_period("M")
-    bought = data.amount.where(data.type != "Payment", 0).groupby(months).sum()
-    paid = -data.amount.where(data.type == "Payment", 0).groupby(months).sum()
-    shown = bought.index[-12:]
-    st.pyplot(trend_chart([m.strftime("%b %y") for m in shown],
-                          {"Purchases": (bought[shown].tolist(), VIOLET), "Payments": (paid[shown].tolist(), RED)}))
-
-
 def suppliers_page(company_id):
     label = "➕ Add Supplier" if can("Suppliers", "Add") else None
     if top_bar(company_id, "Suppliers", label):
@@ -97,44 +68,13 @@ def suppliers_page(company_id):
         st.info("No supplier added yet.")
         return
     rows, totals = balances(company_id, suppliers)
-    bills = pending_bills(company_id, suppliers)
-    tabs = st.tabs(["Overview", "All Suppliers"])
-    for tab, show in zip(tabs, (overview, all_suppliers)):
-        with tab:
-            show(company_id, suppliers, rows, totals, bills)
-
-
-def overview(company_id, suppliers, rows, totals, bills):
-    today = date.today()
-    week = today + timedelta(days=7)
-    due = [b for b in bills if b["left"] > 0]
-
-    def by(field):
-        return top({d["company_name"]: totals[d["supplier_id"]][field] for d in suppliers
-                    if totals[d["supplier_id"]][field] > 0})
-
     active = sum(status_of(d) == "Active" for d in suppliers)
     kpi_cards([("Total suppliers", len(suppliers)), ("Active suppliers", active),
                ("Inactive suppliers", len(suppliers) - active)])
-    owed = [t["due"] for t in totals.values() if t["due"] > 0]
-    kpi_cards([("Outstanding payable", short_money(sum(owed))), ("Suppliers to pay", len(owed)),
-               ("Overdue", short_money(sum(b["left"] for b in due if b["due_date"] < today))),
-               ("Due this week", short_money(sum(b["left"] for b in due if today <= b["due_date"] <= week)))])
-    kpi_cards([("Total purchases", short_money(sum(t["purchases"] for t in totals.values()))),
-               ("Total payments", short_money(sum(t["paid"] for t in totals.values())))])
-
-    with st.container(border=True):
-        st.markdown("**Purchase and payment trend**")
-        monthly_chart(rows)
-    left, right = st.columns(2)
-    bar(left.container(border=True), "Outstanding payable (₹)", by("due"))
-    bar(right.container(border=True), "Top suppliers by purchase value (₹)", by("purchases"))
-
-    payables(company_id, suppliers, rows, bills)
-    insights(company_id, suppliers)
+    all_suppliers(company_id, suppliers, rows, totals)
 
 
-def all_suppliers(company_id, suppliers, rows, totals, bills):
+def all_suppliers(company_id, suppliers, rows, totals):
     left, right = st.columns([4, 1], vertical_alignment="bottom")
     search = left.text_input("🔍 Search by name, phone, city, brand or product").strip().lower()
     with right.popover("Filters", width="stretch"):
@@ -261,85 +201,6 @@ def history(company_id, d, rows):
         attachments(company_id, "suppliers", key, can("Suppliers", "Edit"))
     with prices:
         table_or_note(db.supplier_price_history(company_id, key), "No prices recorded yet.")
-
-
-def payables(company_id, suppliers, rows, bills):
-    today = date.today()
-    st.subheader("Bills and payments", anchor=False)
-    one, two, three, four = st.columns(4)
-    names = {d["supplier_id"]: d["company_name"] for d in suppliers}
-    who = one.selectbox("Supplier", [None, *names], format_func=lambda i: names.get(i, "All"), key="pay_who")
-    span = two.date_input("Date range", [], key="pay_span")
-    state = three.selectbox("Payment status", ["Pending", "Unpaid", "Partly paid", "Paid", "All"])
-    when = four.selectbox("Due date", ["All", "Overdue", "Due this week", "Later"])
-
-    def fits(b):
-        paid_state = "Paid" if b["left"] <= 0 else "Partly paid" if b["paid"] > 0 else "Unpaid"
-        due_state = ("Overdue" if b["due_date"] < today
-                     else "Due this week" if b["due_date"] <= today + timedelta(days=7) else "Later")
-        return ((who is None or b["supplier_id"] == who)
-                and (len(span) != 2 or span[0] <= b["bill_date"] <= span[1])
-                and (state == "All" or state == paid_state or (state == "Pending" and b["left"] > 0))
-                and (when == "All" or (b["left"] > 0 and when == due_state)))
-
-    st.markdown("**Purchase bills (earliest due first)**")
-    shown = sorted(filter(fits, bills), key=lambda b: b["due_date"])
-    if not shown:
-        st.info("No bill matches these filters.")
-    for b in shown:
-        key = f"{b['supplier_id']}_{b['bill_number']}"
-        text, button = st.columns([5, 1], vertical_alignment="center")
-        late = (today - b["due_date"]).days
-        note = f" · overdue by {late} days" if b["left"] > 0 and late > 0 else ""
-        text.write(f"**{b['company_name']}** · bill {b['bill_number']} · due {b['due_date']}{note} · "
-                   f"₹{b['left']:,.2f} pending")
-        # one popup shows the bill, its payments and the payment boxes
-        action = "💳 Pay Now" if b["left"] > 0 and can("Purchase", "Payments") else "View Bill"
-        if button.button(action, key=f"bill_{key}"):
-            bill_popup(company_id, b)
-
-    mine = [o for o in opening_balances(company_id).values() if who in (None, o["supplier_id"])]
-    if mine:
-        st.markdown("**Opening balances**")
-    for o in mine:
-        text, button = st.columns([5, 1])
-        text.write(f"**{o['company_name']}** · ₹{o['left']:,.2f} pending")
-        if can("Purchase", "Payments") and button.button("💳 Pay Now", key=f"payopening_{o['supplier_id']}"):
-            opening_popup(company_id, o)
-
-    st.markdown("**Payment history**")
-    paid = rows[rows.type == "Payment"]
-    if who is not None:
-        paid = paid[paid.party == who]
-    if len(span) == 2:
-        paid = paid[(paid.day >= span[0]) & (paid.day <= span[1])]
-    table_or_note([{"Date": str(r.day), "Supplier": names.get(r.party, "-"), "Bill": str(r.bill),
-                    "Amount": -r.amount} for r in paid.sort_values("day", ascending=False).itertuples()],
-                  "No payments yet.")
-
-
-def insights(company_id, suppliers):
-    categories = {label(p): p["category"] or "Other" for p in get_products(company_id)}
-    counts, prices, activity = {}, [], []
-    for d in suppliers:
-        key = d["supplier_id"]
-        bought = db.supplier_purchases(company_id, key)
-        for r in bought:
-            name = categories.get(r["product_name"], "Other")
-            counts[name] = counts.get(name, 0) + 1
-        prices += [{**r, "Supplier": d["company_name"]} for r in db.supplier_price_history(company_id, key)]
-        activity.append({"Supplier": d["company_name"], "Status": status_of(d), "Purchase lines": len(bought),
-                         "Last purchase": str(max((r["purchase_date"] for r in bought), default="-"))})
-    bar(st.container(border=True), "Most frequently purchased categories (purchase lines)", top(counts))
-    st.markdown("**Supplier price comparison (latest price, ₹)**")
-    if prices:
-        latest = pd.DataFrame(prices).sort_values("day", kind="stable").astype({"purchase_price": float})
-        st.dataframe(latest.pivot_table(index="product_name", columns="Supplier", values="purchase_price",
-                                        aggfunc="last").rename_axis("Product"), width="stretch")
-    else:
-        st.info("No prices recorded yet.")
-    st.markdown("**Supplier activity**")
-    table_or_note(sorted(activity, key=lambda a: a["Status"] != "Inactive"), "No suppliers.")
 
 
 @st.dialog("Pay Opening Balance", width="large")
