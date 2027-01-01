@@ -7,7 +7,7 @@ from xml.sax.saxutils import escape
 
 import pandas as pd
 import streamlit as st
-from utils.ui import list_view, section
+from utils.ui import section
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
@@ -297,9 +297,26 @@ def export_row(table, name="warehouses", title="Warehouses"):
         print_table(title, plain)
 
 
+LAST_TEN = "Showing the last 10 entries. Search or filter to see older ones."
+SEARCH_ROW = [3, 1.3, 1.3, 1]     # search, From, To, Filters: as on the Capital page
+
+
+def entry_list(rows, shown, on_view):
+    """Same list as the Capital page: equal columns, bold headings, one View button per row."""
+    widths = [1] * (len(shown) + 1)
+    for cell, label in zip(st.columns(widths), [*shown, "Action"]):
+        cell.markdown(f"**{label}**")
+    for number, row in enumerate(rows):
+        cells = st.columns(widths, vertical_alignment="center")
+        for cell, label in zip(cells, shown):
+            cell.write(str(row[label]))
+        if cells[-1].button("View", key=f"view_{row[shown[0]]}"):
+            on_view(number)
+
+
 def directory(company_id, warehouses, lines, transfers, edit):
     staff = inv.staff_names(company_id)
-    search_box, from_box, to_box, more = st.columns([3, 1.3, 1.3, 1], vertical_alignment="bottom")
+    search_box, from_box, to_box, more = st.columns(SEARCH_ROW, vertical_alignment="bottom")
     term = search_box.text_input("🔍 Search by code, name, location or manager", key="list_term").strip().casefold()
     start = from_box.date_input("From", None, key="list_from")
     end = to_box.date_input("To", None, key="list_to")
@@ -331,17 +348,13 @@ def directory(company_id, warehouses, lines, transfers, edit):
     found.sort(key=lambda f: f[2] if column == "Stock value" else f[1][column] if column == "Products"
                else str(f[1][column]).casefold(), reverse=order == "Descending")
 
-    widths = [1, 1.6, 1.6, 1.3, 1, 1.3, 0.9, 1]
-    for cell, label in zip(st.columns(widths), [*found[0][1], "Action"]):
-        cell.markdown(f"**{label}**")
-    for w, row, _ in found:
-        key = w["warehouse_id"]
-        cells = st.columns(widths, vertical_alignment="center")
-        for cell, value in zip(cells, row.values()):
-            cell.write(str(value))
-        if cells[-1].button("View", key=f"view_{key}"):
-            view_warehouse(company_id, w, row, lines, transfers, edit)
-    export_row([row for _, row, _ in found])
+    if not (term or start or end or place != "All warehouses" or status != "All") and len(found) > 10:
+        found = found[:10]
+        st.caption(LAST_TEN)
+    rows = [row for _, row, _ in found]
+    entry_list(rows, list(rows[0]),
+               lambda n: view_warehouse(company_id, found[n][0], rows[n], lines, transfers, edit))
+    export_row(rows)
 
 
 def layout(company_id, w, lines):
@@ -407,43 +420,46 @@ def transfer_tab(company_id, warehouses, transfers):
     transfers = sorted(transfers, key=lambda t: t["transfer_id"], reverse=True)     # newest first
     rows = [{"Transfer ID": f"TRF{t['transfer_id']:03d}", "Date": str(t["created_at"])[:10],
              "Product": t["product_name"], "From": names.get(t["from_id"], inv.UNASSIGNED),
-             "To": names.get(t["to_id"], "-"), "Quantity": float(t["quantity"]),
+             "To": names.get(t["to_id"], "-"), "Quantity": f"{float(t['quantity']):g}",
              "Status": "Pending" if t["status"] == "Requested" else t["status"],
-             "Requested by": t["asked_by"] or "-", "Answered by": t["answered_by"] or "-"} for t in transfers]
-    if not rows:
-        kpi_cards([("Total transfers", 0), ("Pending approval", 0), ("Completed", 0), ("Rejected", 0)])
-        st.info("No transfers yet.")
-        return
+             "Requested by": t["asked_by"] or "-", "Answered by": t["answered_by"] or "-",
+             "Note": t["note"] or "-"} for t in transfers]
 
-    def boxes(columns, table):
-        place_box, from_box, to_box = columns
-        place = place_box.selectbox("Warehouse", ["All warehouses"] + [w["name"] for w in mine.values()],
-                                    key="tr_place")
-        start = from_box.date_input("From", None, key="tr_from")
-        end = to_box.date_input("To", None, key="tr_to")
-        keep = pd.Series(True, index=table.index)
-        if place != "All warehouses":
-            keep &= (table["From"] == place) | (table["To"] == place)
-        if start:
-            keep &= table["Date"] >= str(start)
-        if end:
-            keep &= table["Date"] <= str(end)
-        return table[keep]
+    cards = st.container()      # filled after the filters are read, and shown above them
+    search_box, from_box, to_box, more = st.columns(SEARCH_ROW, vertical_alignment="bottom")
+    term = search_box.text_input("🔍 Search transfers", key="tr_term").strip().casefold()
+    start = from_box.date_input("From", None, key="tr_from")
+    end = to_box.date_input("To", None, key="tr_to")
+    with more.popover("Filters", width="stretch"):
+        place = st.selectbox("Warehouse", ["All warehouses"] + [w["name"] for w in mine.values()], key="tr_place")
+        status = st.selectbox("Status", ["All", "Pending", "Approved", "Rejected"], key="tr_status")
+        column = st.selectbox("Sort by", ["Date", "Transfer ID", "Product", "From", "To", "Quantity", "Status"],
+                              key="tr_sort")
+        order = st.selectbox("Order", ["Descending", "Ascending"], key="tr_order")
 
-    def totals(table):
-        count = lambda status: int((table["Status"] == status).sum())
-        kpi_cards([("Total transfers", len(table)), ("Pending approval", count("Pending")),
+    found = [(t, row) for t, row in zip(transfers, rows)
+             if term in " ".join(row.values()).casefold() and place in ("All warehouses", row["From"], row["To"])
+             and status in ("All", row["Status"]) and (not start or row["Date"] >= str(start))
+             and (not end or row["Date"] <= str(end))]
+    count = lambda wanted: sum(row["Status"] == wanted for _, row in found)
+    with cards:
+        kpi_cards([("Total transfers", len(found)), ("Pending approval", count("Pending")),
                    ("Completed", count("Approved")), ("Rejected", count("Rejected"))])
+    if start and end and start > end:
+        st.warning("The 'From' date must be on or before the 'To' date.")
+        return
+    if not found:
+        st.info("No transfers match your search or filters." if rows else "No transfers yet.")
+        return
+    found.sort(key=lambda f: float(f[1][column]) if column == "Quantity" else f[0]["transfer_id"]
+               if column == "Transfer ID" else f[1][column].casefold(), reverse=order == "Descending")
+    if not (term or start or end or place != "All warehouses" or status != "All") and len(found) > 10:
+        found = found[:10]
+        st.caption(LAST_TEN)
 
-    def actions(i):
-        t = transfers[i]
-        return [("View", lambda: view_transfer(company_id, t["transfer_id"], {**rows[i], "Note": t["note"] or "-"},
-                                               admin and t["status"] == "Requested"))]
+    def view(number):
+        t, row = found[number]
+        view_transfer(company_id, t["transfer_id"], row, admin and t["status"] == "Requested")
 
-    def unfiltered():
-        state = st.session_state
-        return (state.get("tr_place") in (None, "All warehouses")
-                and not state.get("tr_from") and not state.get("tr_to"))
-
-    list_view(rows, "transfers", "transfers", "Transfers", actions=actions,
-              bar=([3, 2, 1.3, 1.3, 1], boxes), summary=totals, filters_last=True, latest=unfiltered)
+    entry_list([row for _, row in found], ["Transfer ID", "Date", "Product", "From", "To", "Quantity", "Status"], view)
+    export_row([row for _, row in found], "transfers", "Transfers")
