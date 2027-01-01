@@ -190,8 +190,6 @@ def company_settings(user):
         return
     owner = user["role"] == "Admin"
     missing = empty_fields(company, {**COMPANY_INFO, **(ADMIN if owner else {})})
-    if missing:
-        st.info("Empty details can be added once. They are locked after you save them.")
     with card("🏢 Company information"):
         data = fields(company, COMPANY_INFO, ("company_name", "email", "phone", *missing), "company")
     with card("📍 Business address"):

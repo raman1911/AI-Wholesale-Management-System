@@ -151,12 +151,6 @@ def alerts(company_id, admin):
                 JOIN users u ON u.user_id=l.user_id WHERE l.company_id=%s AND l.status='Pending'""", c):
             out.append(_alert(f"leave:{r['leave_id']}", "Employee", "Warning",
                               f"{r['name'] or r['username']} asked for {r['days']} day(s) of leave", r["from_date"]))
-        last_month = f"{today.replace(day=1) - timedelta(1):%Y-%m}"
-        unpaid = _fetch_all("""SELECT COUNT(*) AS n FROM payroll WHERE company_id=%s AND status='Draft'
-                               AND month_key<=%s""", (company_id, last_month))[0]["n"]
-        if unpaid:
-            out.append(_alert(f"payroll:{last_month}:{unpaid}", "Employee", "Warning",
-                              f"{unpaid} salary record(s) up to {last_month} are not paid"))
         for number, r in enumerate(suspicious(full_history(company_id))):
             if r["Time"].date() >= week and not r["Reason"].startswith("Account locked"):
                 out.append(_alert(f"sus:{r['User']}:{r['Time']:%Y%m%d%H%M%S}", "Security", "Critical",

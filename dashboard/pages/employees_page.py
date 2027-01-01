@@ -429,18 +429,15 @@ def summary_cards(company_id):
 
 def employees_page(company_id):
     # imported here because hr_page's helpers also import from this package
-    from dashboard.pages.hr_page import attendance_tab, leave_tab, payroll_tab
+    from dashboard.pages.hr_page import attendance_tab, leave_tab
 
     if top_bar(company_id, "Employees", "➕ Add Employee"):
         add_popup(company_id)
-    view = section(["Overview", "Directory", "Attendance", "Leave", "Payroll"], "employees")
-    if view == "Overview":
+    view = section(["Overview", "Attendance", "Leave"], "employees")
+    if view == "Overview":      # the counts, with the directory under them
         kpi_cards(summary_cards(company_id))
-    if view == "Directory":
         employees_page_content(company_id)
     if view == "Attendance":
         attendance_tab(company_id)
     if view == "Leave":
         leave_tab(company_id)
-    if view == "Payroll":
-        payroll_tab(company_id)
