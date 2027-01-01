@@ -302,14 +302,8 @@ def new_order(company_id):
 
 def order_tracking(company_id):
     orders = get_orders(company_id)
-    opened = {(r["supplier_id"], r["bill_number"]) for r in _fetch_all(
-        "SELECT supplier_id, bill_number FROM opening_bills WHERE company_id=%s", (company_id,))}
     rows = [{"no": rough_no(o["order_id"]), "kind": "Opening bill" if o["is_opening"] else "Order slip", "status": o["status"], "name": o["company_name"],
              "date": o["order_date"], "bill": o["bill_number"], "order": o} for o in orders]
-    rows += [{"no": "Opening", "kind": "Opening bill", "status": "Received", "name": b["company_name"],
-              "date": b["bill_date"], "bill": b["bill_number"], "opening": b}
-             for b in get_bills(company_id) if (b["supplier_id"], b["bill_number"]) in opened]
-
     view, shown = status_filter(rows, "orders", firms=False)
     if not shown:
         return
@@ -365,14 +359,6 @@ def slip_view(company_id, row):
     """The full slip, read only: no supplier entry."""
     st.subheader(f"{row['no']} - {row['name']}")
     st.write(f"**Date:** {row['date']}  |  **Status:** {row['status']}  |  **Bill No:** {row['bill'] or '-'}")
-    if "opening" in row:
-        bill = row["opening"]
-        items = get_bill_items(company_id, bill["supplier_id"], bill["bill_number"])
-        st.dataframe([{"Item": i["product_name"], "Quantity": str(i["quantity"]),
-                       "Price (₹)": float(i["purchase_price"]), "Amount (₹)": float(i["total_amount"])}
-                      for i in items], hide_index=True)
-        st.write(f"**Bill total:** ₹{float(bill['total']):,.2f}")
-        return
     order = row["order"]
     items = order_items(company_id, order["order_id"])
     if order["expected_date"]:
