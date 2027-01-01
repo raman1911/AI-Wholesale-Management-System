@@ -25,7 +25,7 @@ from utils.documents import screen_rows
 from utils.ui import refund_box
 from database.purchases_db import close_order
 from database.billing_db import opening_suppliers
-from utils.dashboard_charts import attachments, top_bar
+from utils.dashboard_charts import top_bar
 from database.purchases_db import get_slips, get_slip_items, returnable, create_slip, cancel_slip, receive_slip
 from database.billing_db import get_returns, return_factor
 from database.products_db import bill_serials
@@ -330,14 +330,14 @@ def order_tracking(company_id):
               pick=("Supplier", "Company name"))
 
 
-def status_filter(rows, key, firms=True):
+def status_filter(rows, key, firms=True, words={}):
     """Waiting / Received / Cancelled and supplier filters. Returns (status, matching rows)."""
     counts = {k: sum(r["status"] == k for r in rows) for k in ("Waiting", "Received", "Cancelled")}
-    view = st.radio("Status", list(counts), horizontal=True, format_func=lambda k: f"{k} ({counts[k]})",
+    view = st.radio("Status", list(counts), horizontal=True, format_func=lambda k: f"{words.get(k, k)} ({counts[k]})",
                     key=f"{key}_status")
     shown = [r for r in rows if r["status"] == view]
     if not shown:
-        st.info(f"Nothing is {view.lower()}.")
+        st.info(f"Nothing is {words.get(view, view).lower()}.")
         return view, []
     if not firms:     # the list has its own company box beside the search
         return view, shown
@@ -570,9 +570,6 @@ def bill_extras(company_id, bill):
     if batches:
         with st.expander("Batches and expiry dates"):
             st.dataframe(batches, hide_index=True)
-    with st.expander("Bill attachments"):
-        safe = "".join(c if c.isalnum() else f"_{ord(c)}_" for c in bill["bill_number"])
-        attachments(company_id, "purchases", f"{bill['supplier_id']}-{safe}", can("Purchase", "Receive goods"))
 
 
 # ---------- 4. return slip ----------
@@ -625,11 +622,13 @@ def return_entry(company_id):
     items = st.session_state.setdefault(cart_key, [])
     lines = by_label([x for x in returnable(company_id, supplier_id, number)
                       if x["left"] > 0 and x["product_id"] not in {i["product_id"] for i in items}],
-                     lambda x: f"{x['product_name']} (can return {x['left']:g})")
+                     lambda x: x["product_name"])
 
     n = st.session_state.get("return_n", 0)
     col1, col2, col3 = st.columns([3, 1, 2])
     label = col1.selectbox("Item", list(lines), index=None, key=f"ritem_{n}_{number}")
+    if label:
+        col1.caption(f"Available to return: {lines[label]['left']:g}")
     quantity = col2.number_input("Return quantity", min_value=0.0, step=1.0, format="%g", key=f"rqty_{n}_{number}")
     reason = col3.selectbox("Reason", REASONS, index=None, accept_new_options=True, key=f"rwhy_{n}_{number}")
     if st.button("➕ Add Item", key="return_add"):
@@ -667,7 +666,7 @@ def return_entry(company_id):
 
 def return_tracking(company_id):
     rows = [{**r, "status": r["status"], "name": r["company_name"]} for r in get_slips(company_id)]
-    view, shown = status_filter(rows, "returns")
+    view, shown = status_filter(rows, "returns", words={"Received": "Accepted"})
     if not shown:
         return
 
@@ -675,14 +674,14 @@ def return_tracking(company_id):
         slip = shown[i]
         found = [("View", lambda: return_view(company_id, slip))]
         if slip["status"] == "Waiting":
-            found.append(("Received", lambda: return_popup(company_id, slip)))
+            found.append(("Accepted", lambda: return_popup(company_id, slip)))
             found.append(("Cancelled", lambda: confirm_box(
                 f"Cancel return {return_no(slip['slip_id'])}?", lambda: cancel_slip(company_id, slip["slip_id"]),
                 "Return cancelled.")))
         return found
 
     list_view([{"Return No": return_no(r["slip_id"]), "Supplier": r["name"], "Bill No": r["bill_number"],
-                "Date": str(r["slip_date"]), "Status": r["status"]} for r in shown],
+                "Date": str(r["slip_date"]), "Status": "Accepted" if r["status"] == "Received" else r["status"]} for r in shown],
               f"return_slips_{view}", "return_slips", f"{view} return slips", actions=actions)
 
 
@@ -690,7 +689,7 @@ def return_tracking(company_id):
 def return_view(company_id, slip):
     items = get_slip_items(company_id, slip["slip_id"])
     st.subheader(f"{return_no(slip['slip_id'])} - {slip['company_name']}")
-    st.write(f"**Bill No:** {slip['bill_number']}  |  **Date:** {slip['slip_date']}  |  **Status:** {slip['status']}")
+    st.write(f"**Bill No:** {slip['bill_number']}  |  **Date:** {slip['slip_date']}  |  **Status:** {'Accepted' if slip['status'] == 'Received' else slip['status']}")
     st.dataframe(slip_rows(items), hide_index=True)
     share_return_slip(company_id, slip, items)
 
@@ -699,31 +698,46 @@ def return_view(company_id, slip):
 def return_popup(company_id, slip):
     """The supplier has taken the goods back: enter the credit note."""
     key, number, supplier_id = slip["slip_id"], slip["bill_number"], slip["supplier_id"]
-    st.subheader(f"{return_no(key)} - {slip['company_name']} - bill {number}")
-    st.caption("Put quantity 0 for items the supplier did not accept.")
+    st.write(f"**Return Slip No:** {return_no(key)}")
+    st.write(f"**Company Name:** {slip['company_name']}")
+    st.write(f"**Supplier Bill No:** {number}")
+    st.divider()
+
+    items = get_slip_items(company_id, key)
     prices = {x["product_id"]: float(x["price"]) for x in get_return_lines(company_id, "purchase", supplier_id, number)}
     factor = return_factor(company_id, "purchase", supplier_id, number)
-    lines, total, unnumbered = [], 0.0, []
-    for item in get_slip_items(company_id, key):
+    value = lambda item, count: round(count * prices.get(item["product_id"], 0) * factor, 2)
+    st.dataframe([{"Product Name": i["product_name"], "Quantity Returned": f"{float(i['quantity']):g}"}
+                  for i in items], hide_index=True)
+    gross = sum(value(i, float(i["quantity"])) for i in items)
+    st.write(f"**Gross credit value:** ₹{gross:,.2f}")
+    st.divider()
+
+    col1, col2 = st.columns(2)
+    credit_note = col1.text_input("Supplier credit note number", key=f"cn_{key}", max_chars=50).strip()
+    day = col2.date_input("Credit note date", date.today(), key=f"cnd_{key}")
+
+    st.markdown("**Quantity accepted**")
+    lines, accepted, unnumbered = [], 0.0, []
+    for item in items:
         product_id, asked = item["product_id"], float(item["quantity"])
-        col1, col2 = st.columns([3, 2])
-        col1.write(f"**{item['product_name']}**")
-        col1.caption(f"Returning: {asked:g}  |  Reason: {item['reason']}")
-        count = col2.number_input("Accepted quantity", 0.0, asked, asked, format="%g", key=f"acc_{item['item_id']}")
+        count = st.number_input(item["product_name"], 0.0, asked, asked, format="%g", key=f"acc_{item['item_id']}")
         numbers = bill_serials(company_id, "purchase", supplier_id, product_id, number)
         serials = st.multiselect(f"Serial numbers of {item['product_name']}", numbers,
                                  key=f"acs_{item['item_id']}") if numbers else []
         if count:
             if numbers and len(serials) != count:
                 unnumbered.append(item["product_name"])
-            price = prices.get(product_id, 0)
-            total += count * price * factor
-            lines.append({"item_id": item["item_id"], "product_id": product_id, "quantity": count, "price": price,
-                          "reason": item["reason"], "serials": serials})
-    st.subheader(f"Credit value: ₹{total:,.2f}")
-    col1, col2 = st.columns(2)
-    credit_note = col1.text_input("Supplier credit note number", key=f"cn_{key}", max_chars=50).strip()
-    day = col2.date_input("Credit note date", date.today(), key=f"cnd_{key}")
+            accepted += value(item, count)
+            lines.append({"item_id": item["item_id"], "product_id": product_id, "quantity": count,
+                          "price": prices.get(product_id, 0), "reason": item["reason"], "serials": serials})
+
+    deduction = st.number_input("Supplier deduction amount (if any)", min_value=0.0, format="%.2f", key=f"ded_{key}")
+    # a deduction lowers the credit of every accepted item by the same share
+    share = max(accepted - deduction, 0) / accepted if accepted else 1.0
+    final = sum(round(x["quantity"] * x["price"] * factor * share, 2) for x in lines)
+    st.subheader(f"Final credit: ₹{final:,.2f}")
+
     if st.button("Save Return", type="primary", key=f"rsave_{key}"):
         if not lines:
             st.warning("No item is accepted. Use Cancelled instead.")
@@ -731,10 +745,15 @@ def return_popup(company_id, slip):
             st.warning("Choose one serial number for each unit of: " + ", ".join(unnumbered))
         elif not credit_note:
             st.warning("Enter the credit note number.")
+        elif deduction > round(accepted, 2):
+            st.warning("The deduction is more than the value of the accepted items.")
         else:
-            saved, message = receive_slip(company_id, slip, credit_note, day, lines)
+            if deduction:     # kept with the return, so it can be seen later
+                note = f" | Supplier deduction ₹{deduction:,.2f}"
+                lines[0]["reason"] = (lines[0]["reason"] or "")[:200 - len(note)] + note
+            saved, message = receive_slip(company_id, slip, credit_note, day, lines, share)
             if saved:
-                done("Return saved. Stock and supplier bill updated.")
+                done("Return accepted. Stock and supplier bill updated.")
             st.error(message)
 
 

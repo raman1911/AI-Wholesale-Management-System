@@ -313,18 +313,18 @@ def cancel_slip(company_id, slip_id):
                            (actor(), company_id, slip_id))
 
 
-def receive_slip(company_id, slip, credit_note, day, lines):
+def receive_slip(company_id, slip, credit_note, day, lines, share=1.0):
     """lines: [{item_id, product_id, quantity, price, reason, serials}]. Everything is saved together,
-    or nothing is. Returns (saved, message)."""
+    or nothing is. share is the part of the value the supplier credits after a deduction. Returns (saved, message)."""
     supplier_id, number = slip["supplier_id"], slip["bill_number"]
-    factor = return_factor(company_id, "purchase", supplier_id, number)
+    factor = return_factor(company_id, "purchase", supplier_id, number) * share
     try:
         with transaction() as cursor:
             cursor.execute("""SELECT status FROM purchase_return_slips
                               WHERE company_id=%s AND slip_id=%s FOR UPDATE""", (company_id, slip["slip_id"]))
             row = cursor.fetchone()
             if row is None or row[0] != "Waiting":
-                raise ValueError("This return is already received or cancelled.")
+                raise ValueError("This return is already accepted or cancelled.")
             for line in lines:
                 return_line(cursor, company_id, "purchase", supplier_id, number, line["product_id"],
                             line["quantity"], line["price"], factor, line["reason"], day, line.get("serials", ()))
