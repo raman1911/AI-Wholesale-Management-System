@@ -1,6 +1,6 @@
 from utils.rules import label, clean
 from utils.ui import can
-from database.purchases_db import get_bills, get_payments
+from database.purchases_db import get_bills
 from dashboard.pages.purchases_page import bill_popup
 from database.products_db import get_products
 import re
@@ -98,39 +98,40 @@ def suppliers_page(company_id):
         return
     rows, totals = balances(company_id, suppliers)
     bills = pending_bills(company_id, suppliers)
-    tabs = st.tabs(["Overview", "All Suppliers", "Payables", "Insights"])
-    for tab, show in zip(tabs, (overview, all_suppliers, payables, insights)):
+    tabs = st.tabs(["Overview", "All Suppliers"])
+    for tab, show in zip(tabs, (overview, all_suppliers)):
         with tab:
             show(company_id, suppliers, rows, totals, bills)
 
 
 def overview(company_id, suppliers, rows, totals, bills):
+    today = date.today()
+    week = today + timedelta(days=7)
+    due = [b for b in bills if b["left"] > 0]
+
+    def by(field):
+        return top({d["company_name"]: totals[d["supplier_id"]][field] for d in suppliers
+                    if totals[d["supplier_id"]][field] > 0})
+
     active = sum(status_of(d) == "Active" for d in suppliers)
     kpi_cards([("Total suppliers", len(suppliers)), ("Active suppliers", active),
                ("Inactive suppliers", len(suppliers) - active)])
-    owed = {d["company_name"]: totals[d["supplier_id"]]["due"] for d in suppliers
-            if totals[d["supplier_id"]]["due"] > 0}
-    kpi_cards([("Outstanding payable", short_money(sum(owed.values()))), ("Suppliers to pay", len(owed)),
-               ("Total purchases", short_money(sum(t["purchases"] for t in totals.values()))),
+    owed = [t["due"] for t in totals.values() if t["due"] > 0]
+    kpi_cards([("Outstanding payable", short_money(sum(owed))), ("Suppliers to pay", len(owed)),
+               ("Overdue", short_money(sum(b["left"] for b in due if b["due_date"] < today))),
+               ("Due this week", short_money(sum(b["left"] for b in due if today <= b["due_date"] <= week)))])
+    kpi_cards([("Total purchases", short_money(sum(t["purchases"] for t in totals.values()))),
                ("Total payments", short_money(sum(t["paid"] for t in totals.values())))])
-    left, right = st.columns(2)
-    with left.container(border=True):
-        st.markdown("**Purchase trend**")
+
+    with st.container(border=True):
+        st.markdown("**Purchase and payment trend**")
         monthly_chart(rows)
-    bar(right.container(border=True), "Outstanding payable (₹)", top(owed))
     left, right = st.columns(2)
-    with left:
-        st.markdown("**Recent supplier activity**")
-        names = {d["supplier_id"]: d["company_name"] for d in suppliers}
-        recent = rows[rows.type != "Opening balance"].sort_values("day", ascending=False).head(8)
-        table_or_note([{"Date": str(r.day), "Supplier": names.get(r.party, "-"), "Type": r.type,
-                        "Amount": abs(r.amount)} for r in recent.itertuples()], "No activity yet.")
-    with right:
-        st.markdown("**Upcoming and overdue payments**")
-        due = sorted((b for b in bills if b["left"] > 0), key=lambda b: b["due_date"])
-        table_or_note([{"Due date": str(b["due_date"]), "Supplier": b["company_name"], "Bill": b["bill_number"],
-                        "Pending": b["left"], "State": "Overdue" if b["due_date"] < date.today() else "Upcoming"}
-                       for b in due], "No bill is pending.")
+    bar(left.container(border=True), "Outstanding payable (₹)", by("due"))
+    bar(right.container(border=True), "Top suppliers by purchase value (₹)", by("purchases"))
+
+    payables(company_id, suppliers, rows, bills)
+    insights(company_id, suppliers)
 
 
 def all_suppliers(company_id, suppliers, rows, totals, bills):
@@ -262,21 +263,13 @@ def history(company_id, d, rows):
         table_or_note(db.supplier_price_history(company_id, key), "No prices recorded yet.")
 
 
-def payables(company_id, suppliers, rows, totals, bills):
+def payables(company_id, suppliers, rows, bills):
     today = date.today()
-    openings = opening_balances(company_id)
-    due = [b for b in bills if b["left"] > 0]
-    kpi_cards([
-        ("Total outstanding", short_money(sum(t["due"] for t in totals.values() if t["due"] > 0))),
-        ("Overdue", short_money(sum(b["left"] for b in due if b["due_date"] < today))),
-        ("Due this week", short_money(sum(b["left"] for b in due
-                                          if today <= b["due_date"] <= today + timedelta(days=7)))),
-        ("Paid amount", short_money(sum(t["paid"] for t in totals.values())))])
-
+    st.subheader("Bills and payments", anchor=False)
     one, two, three, four = st.columns(4)
     names = {d["supplier_id"]: d["company_name"] for d in suppliers}
     who = one.selectbox("Supplier", [None, *names], format_func=lambda i: names.get(i, "All"), key="pay_who")
-    span = two.date_input("Bill date range", [], key="pay_span")
+    span = two.date_input("Date range", [], key="pay_span")
     state = three.selectbox("Payment status", ["Pending", "Unpaid", "Partly paid", "Paid", "All"])
     when = four.selectbox("Due date", ["All", "Overdue", "Due this week", "Later"])
 
@@ -289,28 +282,25 @@ def payables(company_id, suppliers, rows, totals, bills):
                 and (state == "All" or state == paid_state or (state == "Pending" and b["left"] > 0))
                 and (when == "All" or (b["left"] > 0 and when == due_state)))
 
-    st.markdown("**Purchase bills and payment reminders (earliest due first)**")
+    st.markdown("**Purchase bills (earliest due first)**")
     shown = sorted(filter(fits, bills), key=lambda b: b["due_date"])
     if not shown:
         st.info("No bill matches these filters.")
     for b in shown:
         key = f"{b['supplier_id']}_{b['bill_number']}"
-        text, pay, view, details = st.columns([5, 1, 1, 1.4], vertical_alignment="center")
+        text, button = st.columns([5, 1], vertical_alignment="center")
         late = (today - b["due_date"]).days
         note = f" · overdue by {late} days" if b["left"] > 0 and late > 0 else ""
         text.write(f"**{b['company_name']}** · bill {b['bill_number']} · due {b['due_date']}{note} · "
                    f"₹{b['left']:,.2f} pending")
-        if b["left"] > 0 and can("Purchase", "Payments") and pay.button("💳 Pay Now", key=f"paynow_{key}"):
+        # one popup shows the bill, its payments and the payment boxes
+        action = "💳 Pay Now" if b["left"] > 0 and can("Purchase", "Payments") else "View Bill"
+        if button.button(action, key=f"bill_{key}"):
             bill_popup(company_id, b)
-        if view.button("View Bill", key=f"bill_{key}"):
-            bill_popup(company_id, b)
-        if details.button("Payment Details", key=f"details_{key}"):
-            payment_popup(company_id, b)
 
-    st.markdown("**Opening balances**")
-    mine = [o for o in openings.values() if who in (None, o["supplier_id"])]
-    if not mine:
-        st.info("No opening balance is pending.")
+    mine = [o for o in opening_balances(company_id).values() if who in (None, o["supplier_id"])]
+    if mine:
+        st.markdown("**Opening balances**")
     for o in mine:
         text, button = st.columns([5, 1])
         text.write(f"**{o['company_name']}** · ₹{o['left']:,.2f} pending")
@@ -326,29 +316,9 @@ def payables(company_id, suppliers, rows, totals, bills):
     table_or_note([{"Date": str(r.day), "Supplier": names.get(r.party, "-"), "Bill": str(r.bill),
                     "Amount": -r.amount} for r in paid.sort_values("day", ascending=False).itertuples()],
                   "No payments yet.")
-    if who is None:
-        st.caption("Choose a supplier to download a statement.")
-    else:
-        ledger(names[who], rows[rows.party == who], f"payables_{who}")
 
 
-@st.dialog("Payment Details", width="large")
-def payment_popup(company_id, b):
-    st.write(f"**{b['company_name']}** · bill {b['bill_number']}")
-    table_or_note([{"Date": str(p["paid_date"]), "Mode": p["mode"] or "-", "Amount": float(p["amount"])}
-                   for p in get_payments(company_id, b["supplier_id"], b["bill_number"])], "No payments yet.")
-
-
-def insights(company_id, suppliers, rows, totals, bills):
-    def by(field):
-        return top({d["company_name"]: totals[d["supplier_id"]][field] for d in suppliers})
-
-    left, right = st.columns(2)
-    bar(left.container(border=True), "Top suppliers by purchase value (₹)", by("purchases"))
-    bar(right.container(border=True), "Highest outstanding balance (₹)", by("due"))
-    st.markdown("**Purchase trends**")
-    monthly_chart(rows)
-
+def insights(company_id, suppliers):
     categories = {label(p): p["category"] or "Other" for p in get_products(company_id)}
     counts, prices, activity = {}, [], []
     for d in suppliers:
@@ -368,7 +338,7 @@ def insights(company_id, suppliers, rows, totals, bills):
                                         aggfunc="last").rename_axis("Product"), width="stretch")
     else:
         st.info("No prices recorded yet.")
-    st.markdown("**Supplier activity and inactive suppliers**")
+    st.markdown("**Supplier activity**")
     table_or_note(sorted(activity, key=lambda a: a["Status"] != "Inactive"), "No suppliers.")
 
 
@@ -451,8 +421,7 @@ def supplier_form(company_id, d):
         return pick(column, label, saved_values(field, start), d.get(field), f"{field}_{key}",
                     once and bool(d.get(field)))
 
-    if d:
-        data = {}
+    data = {}
 
     st.markdown("#### Basic Information")
     c1, c2 = st.columns(2)
@@ -583,10 +552,12 @@ def supplier_form(company_id, d):
 
 @st.dialog("Supplier Details", width="large")
 def view_popup(company_id, d):
-    st.write(f"**Supplier Code:** SUP{d['supplier_id']:04d}")
-    for title, field in DETAILS:
-        if d.get(field):
-            value = d[field]
-            st.write(f"**{title}:** {value}")
-    st.write(f"**Status:** {'Inactive' if d.get('is_active') == 0 else 'Active'}")
-    show_history(company_id, "suppliers", d["supplier_id"])
+    details, changes = st.tabs(["Details", "Update history"])
+    with details:
+        st.write(f"**Supplier Code:** SUP{d['supplier_id']:04d}")
+        for title, field in DETAILS:
+            if d.get(field):
+                st.write(f"**{title}:** {d[field]}")
+        st.write(f"**Status:** {status_of(d)}")
+    with changes:
+        show_history(company_id, "suppliers", d["supplier_id"])

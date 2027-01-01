@@ -9,11 +9,7 @@ from utils.ui import list_controls
 from database import get_products
 from database.users_db import get_company_details
 from database.purchases_db import get_suppliers
-from database.purchases_db import (
-    create_order,
-    get_orders,
-    get_order_items,
-    cancel_order)
+from database.purchases_db import (create_order, get_orders, get_order_items, cancel_order)
 from database.purchases_db import get_bills, get_bill_items, get_payments, get_return_lines
 from services.purchase_service import save_bill, add_payments
 from utils.helpers import show_quantity
