@@ -491,12 +491,15 @@ def bills_and_payments(company_id):
         else:
             bill["status"] = "Pending"
 
-    period = st.date_input("Bill dates (empty = all)", (), key="purchase_dates")
-    if len(period) == 2:
-        bills = [b for b in bills if period[0] <= b["bill_date"] <= period[1]]
-    col1, col2 = st.columns(2)
+    col1, col2, col3, col4 = st.columns([3, 2, 2, 2])
     supplier = col1.selectbox("Supplier", ["All suppliers"] + sorted({b["company_name"] for b in bills}))
-    status = col2.radio("Status", ["Pending", "Paid"], horizontal=True)
+    start = col2.date_input("From", None, key="purchase_from")
+    end = col3.date_input("To", None, key="purchase_to")
+    status = col4.radio("Status", ["Pending", "Paid"], horizontal=True)
+    if start and end and start > end:
+        st.warning("The From date is after the To date.")
+    bills = [b for b in bills
+             if (not start or b["bill_date"] >= start) and (not end or b["bill_date"] <= end)]
 
     shown = [b for b in bills
              if supplier in ("All suppliers", b["company_name"]) and b["status"] == status]
