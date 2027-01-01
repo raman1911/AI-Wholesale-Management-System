@@ -1,4 +1,5 @@
 import json
+import logging
 import streamlit as st
 import re
 from authentication.login import end_session
@@ -6,6 +7,9 @@ from database.users_db import ( add_log, check_password, set_employee_status, ad
 from database.core_db import DatabaseError
 from utils.ui import can, card, set_timed_success
 from utils.helpers import email_ready, EMAIL, MOBILE, password_problem, tax_id_problems
+from services import company_backup as cb
+
+log = logging.getLogger("backup")
 
 @st.dialog("Login History", width="large")
 def history_popup(user):
@@ -19,6 +23,71 @@ def history_popup(user):
         return
     st.dataframe([{"Date and time": f"{r['created_at']:%d %b %Y, %H:%M}" if hasattr(r["created_at"], "strftime") else str(r["created_at"]), "Username": r["username"], "Event": r["event"]}
                   for r in rows], hide_index=True, use_container_width=True)
+
+@st.dialog("Create Backup")
+def backup_popup(user):
+    if user["role"] != "Admin":
+        st.error("Only the owner can create a backup.")
+        return
+    company_id = user["company_id"]
+    st.write("Saves your company's data and attached files in one .zip file.")
+    if st.button("Create backup now", type="primary", width="stretch"):
+        try:
+            path = cb.create(company_id)
+            cb.prune(company_id, cb.settings(company_id)["keep_count"])
+            st.session_state["backup_file"] = path
+        except Exception:
+            log.exception("Backup failed")
+            st.error("The backup could not be created. See the terminal for details.")
+    path = st.session_state.get("backup_file")
+    if path and path.exists():
+        st.success("Backup created. Download it and keep it somewhere safe.")
+        st.download_button("⬇️ Download backup", path.read_bytes(), path.name, "application/zip",
+                           on_click="ignore", width="stretch")
+        st.caption("The file holds business data and password hashes. Do not share it or put it on GitHub.")
+
+@st.dialog("Import Backup")
+def import_popup(user):
+    if user["role"] != "Admin":
+        st.error("Only the owner can import a backup.")
+        return
+    company_id = user["company_id"]
+    st.warning("Importing replaces your company's records with the backup. Anything added after that backup "
+               "is removed. Create and download a backup of today's data first.")
+    upload = st.file_uploader("Company backup (.zip)", ["zip"], key="import_file")
+    if upload is None:
+        return
+    data = upload.getvalue()
+    try:
+        tables, attached = cb.read(data, company_id)
+    except ValueError as error:
+        st.error(str(error))
+        return
+    st.write(f"This backup has **{sum(len(t['rows']) for t in tables)}** records and "
+             f"**{len(attached)}** attached file(s).")
+    password = st.text_input("Owner password", type="password", key="import_password")
+    word = st.text_input("Type RESTORE to confirm", key="import_word")
+    if not st.button("Import backup", type="primary", width="stretch"):
+        return
+    if not password or word != "RESTORE":
+        st.error("Enter the owner password and type RESTORE.")
+        return
+    try:
+        if not password_ok(user["user_id"], password):
+            st.error("Password is wrong. Nothing was changed.")
+            return
+        with st.spinner("Importing..."):
+            cb.create(company_id)     # safety copy of today's data
+            cb.restore(company_id, data)
+    except (ValueError, DatabaseError) as error:
+        st.error(str(error))
+        return
+    except Exception:
+        log.exception("Import failed")
+        st.error("The import failed. See the terminal for details.")
+        return
+    add_history(company_id, user["user_id"], user["username"], "Backup restored")
+    end_session("Your data was restored. Please log in again.")
 
 @st.dialog("Deactivate Account")
 def deactivate_popup(user):

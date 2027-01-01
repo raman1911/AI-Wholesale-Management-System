@@ -19,7 +19,7 @@ from dashboard.pages.reports_page import reports_page
 from dashboard.pages.business_analytics_page import business_analytics_page
 from dashboard.pages.employees_page import employees_page
 from dashboard.pages.expenses_page import expenses_page
-from dashboard.settings import history_popup, deactivate_popup
+from dashboard.settings import history_popup, deactivate_popup, backup_popup, import_popup
 from dashboard.pages.customers_page import customers_page
 from dashboard.pages.cash_bank_page import cash_bank_page
 from dashboard.pages.warehouse_page import warehouse_page
@@ -27,7 +27,6 @@ from dashboard.pages.product_setup_page import product_setup_page
 from dashboard.pages.gst_page import gst_page
 from dashboard.pages.login_history_page import login_history_page
 from dashboard.pages.notifications_page import notifications_page
-from dashboard.pages.backup_page import backup_page
 from dashboard.pages.hr_page import my_hr_page
 
 PAGES = {
@@ -47,7 +46,6 @@ PAGES = {
     "🗂️ Product Setup": product_setup_page,
     "🧾 GST & Tax": gst_page,
     "🔔 Notifications": notifications_page,
-    "💾 Backup & Restore": backup_page,
     "🕘 Login History": login_history_page,
     "🗓️ My Attendance": my_hr_page,
 }
@@ -73,7 +71,7 @@ MENU_GROUPS = [
     ("FINANCE & ACCOUNTS", ["🏦 Cash & Bank", "💼 Capital & Expenses", "💸 Expenses", "🧾 GST & Tax"]),
     ("INSIGHTS & REPORTS", ["🔍 Business Analytics", "📊 Reports"]),
     ("MY WORK", ["🗓️ My Attendance"]),
-    ("ADMINISTRATION", ["👥 Employees", "🔔 Notifications", "🕘 Login History", "💾 Backup & Restore"]),
+    ("ADMINISTRATION", ["👥 Employees", "🔔 Notifications", "🕘 Login History"]),
 ]
 
 LABELS = {"🏠 Home": "🏠 Home", "🏬 Warehouse": "🏬 Warehouses", "🛒 Purchase": "🛒 Purchases",
@@ -89,6 +87,12 @@ def account_menu(user):
         company_popup(user)
     if st.sidebar.button("🔐 Login Settings", width="stretch"):
         login_popup(user)
+    if user["role"] == "Admin":      # a backup holds the whole company, so only the owner
+        if st.sidebar.button("💾 Create Backup", width="stretch"):
+            st.session_state.pop("backup_file", None)
+            backup_popup(user)
+        if st.sidebar.button("📥 Import Backup", width="stretch"):
+            import_popup(user)
     st.sidebar.button("🚪 Logout", on_click=logout, width="stretch")
     if can("Deactivate Account") and st.sidebar.button("⛔ Deactivate Account", width="stretch"):
         deactivate_popup(user)
