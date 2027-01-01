@@ -56,7 +56,7 @@ def notifications_page(company_id):
     header(company_id, "Notifications", "")
     if "decision" in st.session_state:
         saved, message = st.session_state.pop("decision")
-        (st.success if saved else st.error)(message)
+        (st.warning if inv.NO_RACK in message else st.success if saved else st.error)(message)
     user = st.session_state["user"]
     me, admin = user["user_id"], user["role"] == "Admin"
     read = db.read_keys(company_id, me)

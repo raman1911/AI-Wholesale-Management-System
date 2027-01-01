@@ -35,15 +35,26 @@ def done(message):
     st.rerun()
 
 
+def locations_of(lines, warehouse_ids):
+    """The product's warehouses, each with its rack and stock."""
+    return [f"{x['warehouse']}: {x['rack'] or 'No rack'} ({x['stock']:g})" for x in lines
+            if x["warehouse_id"] in warehouse_ids and (x["stock"] or x["rack"] or not x["home"])]
+
+
 def supplier_names(found):
     return ", ".join(d["company_name"] for d in found) or "-"
 
 
 def catalogue(company_id, shown, free, found, can_edit, can_status):
     """One row per product with its actions, then the export buttons."""
-    widths = [1, 1.8, 1.3, 1.2, 0.8, 0.7, 1, 1.1, 3]
+    widths = [1, 1.6, 1.3, 1.1, 0.7, 2.2, 0.9, 0.9, 1, 3]
+    lines = inv.stock_by_location(company_id)
+    warehouse_ids = {w["warehouse_id"] for w in inv.get_warehouses(company_id)}
+    places = {p["product_id"]: locations_of([x for x in lines if x["product_id"] == p["product_id"]],
+                                            warehouse_ids) for p in shown}
     rows = [{"Code": code_of(p), "Product": label(p), "Category": p["category"] or "-",
-             "Brand": p["brand"] or "-", "Stock": f"{float(p['stock_quantity'] or 0):g}", "Packaging Type": p.get("packaging_type") or "-",
+             "Brand": p["brand"] or "-", "Stock": f"{float(p['stock_quantity'] or 0):g}",
+             "Warehouse / Rack": "; ".join(places[p["product_id"]]) or "-", "Packaging Type": p.get("packaging_type") or "-",
              "Price": f"₹{float(p['selling_price'] or 0):,.2f}",
              "Status": "Inactive" if p.get("is_active") == 0 else stock_level(p)} for p in shown]
     for cell, title in zip(st.columns(widths), [*rows[0], "Action"]):
@@ -52,13 +63,14 @@ def catalogue(company_id, shown, free, found, can_edit, can_status):
         key, active = p["product_id"], p.get("is_active") != 0
         cells = st.columns(widths, vertical_alignment="center")
         for cell, value in zip(cells, row.values()):
-            cell.write(value)
+            cell.write(value.replace("; ", "  \n"))      # one warehouse on each line
         view, edit, change = cells[-1].columns([1, 1, 1.6])
         if view.button("View", key=f"view_{key}"):
             view_popup(p, can_edit and active, found[key])
         if can_edit and active and edit.button("Edit", key=f"edit_{key}"):
             st.session_state.pop(f"costs_{key}", None)
             st.session_state.pop(f"specs_{key}", None)
+            st.session_state.pop(f"places_{key}", None)
             st.session_state.pop(f"form_data_{p['product_id']}", None)
             edit_popup(company_id, p)
         if can_status and change.button("Deactivate" if active else "Activate", key=f"status_{key}"):
@@ -76,7 +88,9 @@ def products_page_content(company_id):
 
     setup_alert(company_id)
     message = st.session_state.pop("product_message", None)
-    if message:
+    if message and inv.NO_RACK in message:
+        st.warning(message, icon="⚠️")
+    elif message:
         st.toast(message, icon="✅")
     products = get_products(company_id)
     if not products:
@@ -93,6 +107,9 @@ def products_page_content(company_id):
     low = sum(stock_level(p) == "Low stock" for p in in_use)
     if out or low:
         st.warning(f"{out} products are out of stock and {low} are low on stock.", icon="⚠️")
+    for x in inv.stock_by_location(company_id):
+        if x["active"] and x["warehouse_id"] and not x["rack"] and (x["stock"] or not x["home"]):
+            st.warning(f"{x['product']} ({x['warehouse']}): {inv.NO_RACK}", icon="⚠️")
     kpi_cards(summary_cards(company_id))
     st.subheader("All products", anchor=False)
     product_list(company_id, products, found, can_edit, can_status)
@@ -107,7 +124,11 @@ def product_list(company_id, products, found, can_edit, can_status):
         sub = st.selectbox("Subcategory", ["All"] + sorted({p["sub_category"] for p in products
                                                               if p.get("sub_category")}))
         firm = st.selectbox("Company", ["All"] + sorted({d["company_name"] for f in found.values() for d in f}))
-        place = st.selectbox("Warehouse", ["All"] + sorted({p["warehouse"] for p in products if p.get("warehouse")}))
+        stored = {}     # {warehouse name: products kept there}
+        for x in inv.stock_by_location(company_id):
+            if x["warehouse_id"] and (x["home"] or x["stock"] or x["rack"]):
+                stored.setdefault(x["warehouse"], set()).add(x["product_id"])
+        place = st.selectbox("Warehouse", ["All"] + sorted(stored))
         level = st.selectbox("Stock level", ["All", "In stock", "Low stock", "Out of stock"])
         status = st.selectbox("Status", ["All", "Active", "Inactive"])
         column = st.selectbox("Sort by", ["Code", "Product", "Category", "Brand", "Stock", "Price"])
@@ -115,7 +136,7 @@ def product_list(company_id, products, found, can_edit, can_status):
 
     shown = [p for p in products
              if search in f"{p['product_name']} {p['brand'] or ''} {code_of(p)} {p.get('barcode') or ''}".lower()
-             and place in ("All", p.get("warehouse")) and level in ("All", stock_level(p))
+             and (place == "All" or p["product_id"] in stored.get(place, ())) and level in ("All", stock_level(p))
              and sub in ("All", p.get("sub_category")) and chosen in ("All", p["category"])
              and status in ("All", "Inactive" if p.get("is_active") == 0 else "Active")
              and (firm == "All" or firm in [d["company_name"] for d in found[p["product_id"]]])]
@@ -363,8 +384,9 @@ def product_form(company_id, p):
                               value=float(p.get("minimum_stock") or 0), key=f"min_{key}")
     extra["maximum_stock"] = number(c1, "Maximum Stock Level", "maximum_stock")
     warehouses = once_read("warehouses", lambda: inv.get_warehouses(company_id))
-    split = bool(p) and any(x["product_id"] == key and (not x["home"] or x["damaged"] or x["reserved"])
-                            for x in once_read("stock_places", lambda: inv.stock_by_location(company_id)))
+    mine = [x for x in once_read("stock_places", lambda: inv.stock_by_location(company_id))
+            if p and x["product_id"] == key]
+    split = any((not x["home"] and x["stock"]) or x["damaged"] or x["reserved"] for x in mine)
     names = [w["name"] for w in warehouses if w["is_active"]]
     now = p.get("warehouse")
     names += [now] if now and now not in names else []
@@ -375,7 +397,8 @@ def product_form(company_id, p):
     ids = [w["warehouse_id"] for w in warehouses if w["name"] == extra["warehouse"]]
     places = [x for x in once_read("locations", lambda: inv.get_locations(company_id)) if x["warehouse_id"] in ids]
     inactive = bool(p) and saved_product.get("is_active") == 0
-    taken = used_racks(products, extra["warehouse"], p.get("product_id"))
+    assigned = once_read("rack_map", lambda: inv.rack_map(company_id))
+    taken = inv.taken_racks(assigned, ids[0] if ids else None, p.get("product_id"))
     old_rack = p.get("rack") if extra["warehouse"] == p.get("warehouse") and not inactive else None
     racks = {x["rack"] for x in places} | ({old_rack} if old_rack else set())
     racks = sorted(racks - taken, key=lambda v: (len(v), v))
@@ -387,12 +410,19 @@ def product_form(company_id, p):
         st.caption("All racks in this warehouse are in use.")
     elif old_rack and old_rack in taken:
         st.caption(f"Rack {old_rack} is shared with another product. Choose a different rack.")
+    other_racks, rack_problem, no_rack = None, None, []
+    if not inactive:
+        other_racks, rack_problem, no_rack = other_warehouses(
+            key, warehouses, once_read("locations", lambda: inv.get_locations(company_id)), assigned, mine,
+            ids[0] if ids else None)
+        if ids and places and not extra["rack"] and not racks:
+            no_rack.insert(0, extra["warehouse"])
     st.divider()
 
     st.markdown("#### Section 7 — Product Tracking")
-    for field, label in (("track_expiry", "Track Expiry"), ("track_batch", "Track Batch Numbers"),
+    for field, title in (("track_expiry", "Track Expiry"), ("track_batch", "Track Batch Numbers"),
                          ("track_serial", "Track Serial Numbers"), ("track_warranty", "Track Warranty")):
-        extra[field] = int(st.checkbox(label, value=bool(p.get(field)), key=f"{field}_{key}"))
+        extra[field] = int(st.checkbox(title, value=bool(p.get(field)), key=f"{field}_{key}"))
     c1, c2 = st.columns(2)
     extra["warranty_months"] = c1.number_input("Warranty (months)", min_value=0,
                                                value=int(p.get("warranty_months") or 0), key=f"wm_{key}")
@@ -403,6 +433,7 @@ def product_form(company_id, p):
     c1, c2 = st.columns(2)
     if c1.button("Cancel", use_container_width=True, key=f"cancel_{key}"):
         st.session_state.pop(f"costs_{key}", None)
+        st.session_state.pop(f"places_{key}", None)
         st.rerun()
     if c2.button("Save Product", type="primary", use_container_width=True, key=f"save_{key}"):
         new = {**extra, "product_name": name, "category": category, "sub_category": sub, "brand": brand,
@@ -440,7 +471,10 @@ def product_form(company_id, p):
         elif no_size:
             st.warning("This name is already used. Every product with this name needs its own unit quantity "
                        "(edit the old one first if it has none).")
-        elif extra["rack"] and extra["rack"] in used_racks(products, extra["warehouse"], p.get("product_id")):
+        elif rack_problem:
+            st.warning(rack_problem)
+        elif rack_taken(company_id, p.get("product_id"),
+                        [(ids[0] if ids else None, extra["rack"])] + (other_racks or [])):
             st.error("This rack was just given to another product. Choose a different rack.")
         elif problem := size_problem(products, new, purchase, selling, p.get("product_id")):
             st.warning(problem)
@@ -456,19 +490,76 @@ def product_form(company_id, p):
                 data.pop("stock_quantity")     # never overwrite stock changed by a sale just now
             prices = [(supplier_id, price) for _, (supplier_id, price) in changed]
 
-            if save_product(company_id, key if p else None, data, prices, date.today()):
+            if save_product(company_id, key if p else None, data, prices, date.today(), other_racks):
                 st.session_state.pop(f"costs_{key}", None)
+                st.session_state.pop(f"places_{key}", None)
                 if p:
                     log_edit(company_id, saved_product, values, extra, changed, saved_prices)
-                done("Product saved.")
+                done("Product saved." + (f" No empty rack in {', '.join(no_rack)}. {inv.NO_RACK}"
+                                         if no_rack else ""))
             else:
                 st.error("Could not save the product. Check the database connection.")
 
 
-def used_racks(products, warehouse, skip_id=None):
-    """Racks of this warehouse held by other active products. One rack holds one product."""
-    return {x["rack"] for x in only_active(products)
-            if x.get("rack") and x.get("warehouse") == warehouse and x["product_id"] != skip_id}
+def other_warehouses(key, warehouses, locations, assigned, mine, main_id):
+    """The rows under the main warehouse. Returns ([(warehouse_id, rack)], problem, warehouses with no empty rack).
+    mine is this product's stock lines."""
+    rows_key = f"places_{key}"
+    if rows_key not in st.session_state:
+        saved = [(x["warehouse_id"], x["rack"] or None) for x in mine if x["warehouse_id"] and not x["home"]]
+        st.session_state[rows_key] = dict(enumerate(saved))
+    rows = st.session_state[rows_key]
+    stocked = {x["warehouse_id"] for x in mine if x["stock"] or x["damaged"] or x["reserved"]}
+    had = {x["warehouse_id"] for x in mine}
+    names = {w["warehouse_id"]: w["name"] for w in warehouses}
+
+    def add_place():
+        rows[max(rows, default=-1) + 1] = (None, None)
+
+    result, problem, full = [], None, []
+    chosen = {main_id} | {wid for wid, _ in rows.values()}
+    for row_id, (warehouse_id, rack) in list(rows.items()):
+        if warehouse_id is not None and warehouse_id == main_id:      # it is now the main warehouse
+            rows.pop(row_id)
+            continue
+        c1, c2, c3 = st.columns([4, 5, 1], vertical_alignment="bottom")
+        options = [w["warehouse_id"] for w in warehouses if w["warehouse_id"] == warehouse_id
+                   or (w["is_active"] and w["warehouse_id"] not in chosen)]
+        picked = c1.selectbox("Warehouse", options, format_func=names.get, placeholder="Choose warehouse",
+                              index=options.index(warehouse_id) if warehouse_id in options else None,
+                              key=f"place_{key}_{row_id}", disabled=warehouse_id in stocked)
+        taken = inv.taken_racks(assigned, picked, None if key == "new" else key)
+        all_racks = {x["rack"] for x in locations if x["warehouse_id"] == picked}
+        free = sorted(all_racks - taken, key=lambda v: (len(v), v))
+        now = rack if picked == warehouse_id and rack in free else None
+        new_rack = c2.selectbox("Rack No / Name", free, index=free.index(now) if now else None,
+                                placeholder="Choose rack" if free else "No empty rack",
+                                key=f"place_rack_{key}_{row_id}_{picked}")
+        c3.button("❌", key=f"place_drop_{key}_{row_id}", on_click=rows.pop, args=(row_id, None),
+                  disabled=warehouse_id in stocked, help="Move the stock out first" if warehouse_id in stocked else None)
+        rows[row_id] = (picked, new_rack)
+        if picked is None:
+            problem = "Choose the warehouse, or remove the empty warehouse row."
+            continue
+        if not free:
+            st.warning(f"{names[picked]}: {inv.NO_RACK}", icon="⚠️")
+            full.append(names[picked])
+        elif not new_rack and picked not in had:
+            problem = f"Choose a rack for {names[picked]}."
+        result.append((picked, new_rack))
+    if len({wid for wid, _ in result}) != len(result):
+        problem = "Each warehouse can be added only once."
+    st.button("➕ Add warehouse", key=f"place_add_{key}", on_click=add_place,
+              disabled=main_id is None)
+    if main_id is None:
+        st.caption("Choose the main warehouse first to add more warehouses.")
+    return result, problem, full
+
+
+def rack_taken(company_id, product_id, places):
+    """Read again at saving time: someone else may have just used a rack."""
+    now = inv.rack_map(company_id)
+    return any(rack and rack in inv.taken_racks(now, warehouse_id, product_id) for warehouse_id, rack in places)
 
 
 def readable(record):
@@ -512,7 +603,7 @@ def view_popup(p, can_edit, found):
 def stock_tab(company_id, p, can_edit):
     key = p["product_id"]
     lines = [x for x in inv.stock_by_location(company_id) if x["product_id"] == key]
-    st.dataframe([{"Warehouse": x["warehouse"], "Current": x["stock"], "Damaged": x["damaged"],
+    st.dataframe([{"Warehouse": x["warehouse"], "Rack": x["rack"] or "-", "Current": x["stock"], "Damaged": x["damaged"],
                    "Reserved": x["reserved"], "Available": x["available"]} for x in lines], hide_index=True)
     if can_edit:
         st.markdown("##### Stock adjustment")
@@ -696,6 +787,7 @@ def products_page(company_id):
     label = "➕ Add product" if can("Products", "Add") else None
     if top_bar(company_id, "Products", label):
         st.session_state.pop("specs_new", None)
+        st.session_state.pop("places_new", None)
         st.session_state.pop("form_data_new", None)
         add_popup(company_id)
     products_page_content(company_id)

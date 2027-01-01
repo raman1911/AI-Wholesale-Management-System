@@ -4,6 +4,7 @@ from utils.helpers import money, quantity, quantity as qty, show_quantity
 from database.core_db import DatabaseError, _execute_commit, _fetch_all, _fetch_one, actor, transaction
 
 UNASSIGNED = "Not assigned"
+NO_RACK = "This product doesn't have an assigned rack in this warehouse."
 
 
 def add_row(table, data):
@@ -183,6 +184,71 @@ def rename_warehouse(company_id, row, data):
         return False
 
 
+# ---- racks. A product has one rack in each of its warehouses, and a rack holds one product.
+def rack_map(company_id):
+    """{(product_id, warehouse_id): rack, or "" when it has none there} for active products."""
+    other = _fetch_all("""SELECT r.product_id, r.warehouse_id, r.rack FROM product_racks r
+                          JOIN products p ON p.company_id=r.company_id AND p.product_id=r.product_id
+                          WHERE r.company_id=%s AND COALESCE(p.is_active,1)=1""", (company_id,))
+    own = _fetch_all("""SELECT p.product_id, w.warehouse_id, p.rack FROM products p
+                        JOIN warehouses w ON w.company_id=p.company_id AND LOWER(w.name)=LOWER(TRIM(p.warehouse))
+                        WHERE p.company_id=%s AND COALESCE(p.is_active,1)=1 AND p.rack<>''""", (company_id,))
+    return {(r["product_id"], r["warehouse_id"]): r["rack"] or "" for r in other + own}
+
+
+def taken_racks(racks, warehouse_id, skip_id=None):
+    """Racks of this warehouse held by other products. racks comes from rack_map."""
+    return {rack for (pid, wid), rack in racks.items() if wid == warehouse_id and rack and pid != skip_id}
+
+
+def assign_rack(cursor, company_id, product_id, warehouse_id):
+    """Gives the product the first empty rack, unless it already has one there.
+    Returns the message to add after a transfer. Needs a dictionary cursor."""
+    # the lock stops two approvals from taking the same rack
+    cursor.execute("SELECT name FROM warehouses WHERE company_id=%s AND warehouse_id=%s FOR UPDATE",
+                   (company_id, warehouse_id))
+    warehouse = cursor.fetchone()
+    cursor.execute("SELECT warehouse, rack, is_active FROM products WHERE company_id=%s AND product_id=%s",
+                   (company_id, product_id))
+    product = cursor.fetchone()
+    if not warehouse or product["is_active"] == 0:      # an inactive product holds no rack
+        return ""
+    name = warehouse["name"]
+    home = (product["warehouse"] or "").strip().lower() == name.strip().lower()
+    if home:
+        current = product["rack"]
+    else:
+        cursor.execute("""SELECT rack FROM product_racks
+                          WHERE company_id=%s AND product_id=%s AND warehouse_id=%s""",
+                       (company_id, product_id, warehouse_id))
+        row = cursor.fetchone()
+        current = row["rack"] if row else None
+    if current:
+        return ""
+    cursor.execute("SELECT rack FROM warehouse_locations WHERE company_id=%s AND warehouse_id=%s",
+                   (company_id, warehouse_id))
+    racks = {r["rack"] for r in cursor.fetchall()}
+    cursor.execute("""SELECT rack FROM products WHERE company_id=%s AND LOWER(TRIM(warehouse))=LOWER(%s)
+                      AND product_id<>%s AND COALESCE(is_active,1)=1 AND rack<>''
+                      UNION SELECT r.rack FROM product_racks r
+                      JOIN products p ON p.company_id=r.company_id AND p.product_id=r.product_id
+                      WHERE r.company_id=%s AND r.warehouse_id=%s AND r.product_id<>%s
+                      AND COALESCE(p.is_active,1)=1 AND r.rack<>''""",
+                   (company_id, name.strip(), product_id, company_id, warehouse_id, product_id))
+    free = sorted(racks - {r["rack"] for r in cursor.fetchall()}, key=lambda v: (len(v), v))
+    rack = free[0] if free else None
+    if home:
+        if rack:
+            cursor.execute("UPDATE products SET rack=%s, updated_by=%s WHERE company_id=%s AND product_id=%s",
+                           (rack, actor(), company_id, product_id))
+    else:       # kept even without a rack, so the product is listed in this warehouse
+        cursor.execute("DELETE FROM product_racks WHERE company_id=%s AND product_id=%s AND warehouse_id=%s",
+                       (company_id, product_id, warehouse_id))
+        cursor.execute("""INSERT INTO product_racks(company_id, product_id, warehouse_id, rack, created_by)
+                          VALUES(%s,%s,%s,%s,%s)""", (company_id, product_id, warehouse_id, rack, actor()))
+    return f"Rack {rack} in {name} was assigned to it." if rack else f"No empty rack in {name}. {NO_RACK}"
+
+
 def stock_by_location(company_id):
     """One line per product and warehouse.
 
@@ -193,6 +259,7 @@ def stock_by_location(company_id):
     names = {w["warehouse_id"]: w["name"] for w in warehouses}
     ids = {w["name"].lower(): w["warehouse_id"] for w in warehouses}
     moved, held = {}, {}
+    assigned = rack_map(company_id)
     for r in _fetch_all("SELECT * FROM warehouse_stock WHERE company_id=%s", (company_id,)):
         moved.setdefault(r["product_id"], {})[r["warehouse_id"]] = float(r["quantity"])
     for r in _fetch_all("SELECT * FROM stock_holds WHERE company_id=%s AND released=0", (company_id,)):
@@ -206,8 +273,11 @@ def stock_by_location(company_id):
         for held_pid, wid, _ in held:
             if held_pid == pid:
                 places.setdefault(wid, 0.0)
+        for assigned_pid, wid in assigned:
+            if assigned_pid == pid:
+                places.setdefault(wid, 0.0)
         for wid, total in places.items():
-            if wid != home and not total and not any((pid, wid, k) in held for k in ("Damaged", "Reserved")):
+            if wid != home and not total and (pid, wid) not in assigned and not any((pid, wid, k) in held for k in ("Damaged", "Reserved")):
                 continue
             damaged, reserved = held.get((pid, wid, "Damaged"), 0.0), held.get((pid, wid, "Reserved"), 0.0)
             name = names.get(wid) or (p.get("warehouse") if wid == home else None) or UNASSIGNED
@@ -215,7 +285,8 @@ def stock_by_location(company_id):
                           "stock": round(total, 3), "damaged": damaged, "reserved": reserved,
                           "available": round(total - damaged - reserved, 3), "packaging_type": p["packaging_type"] or "",
                           "rate": float(p["purchase_price"] or 0), "active": p.get("is_active") != 0,
-                          "minimum": float(p["minimum_stock"] or 0), "home": wid == home})
+                          "minimum": float(p["minimum_stock"] or 0), "home": wid == home,
+                          "rack": assigned.get((pid, wid), ""), "category": p.get("category") or "-"})
     return lines
 
 
@@ -329,10 +400,11 @@ def decide_transfer(company_id, transfer_id, approve, day):
                 _set_away(cursor, company_id, pid, t["to_id"], there + amount)
             _log(cursor, company_id, pid, t["from_id"], "Transfer out", -amount, f"Transfer #{transfer_id}", day)
             _log(cursor, company_id, pid, t["to_id"], "Transfer in", amount, f"Transfer #{transfer_id}", day)
+            rack_note = assign_rack(cursor, company_id, pid, t["to_id"])
         status = "Approved" if approve else "Rejected"
         cursor.execute("""UPDATE stock_transfers SET status=%s, updated_by=%s
                           WHERE company_id=%s AND transfer_id=%s""", (status, actor(), company_id, transfer_id))
-        return f"Transfer {status.lower()}."
+        return f"Transfer {status.lower()}. {rack_note if approve else ''}".strip()
     return _run(action)
 
 
@@ -455,6 +527,7 @@ def update_product(product_id, company_id, product_name, category, brand, packag
 
 
 def delete_product(product_id, company_id):
+    _execute_commit("DELETE FROM product_racks WHERE product_id=%s AND company_id=%s", (product_id, company_id))
     query = """DELETE FROM products WHERE product_id=%s AND company_id=%s"""
     return _execute_commit(query, (product_id, company_id))
 
@@ -501,8 +574,9 @@ def company_prices(company_id, product_id):
     return _fetch_all(query, (company_id, product_id, company_id, product_id))
 
 
-def save_product(company_id, product_id, data, company_prices, day):
+def save_product(company_id, product_id, data, company_prices, day, other_racks=None):
     """product_id None adds a new product. company_prices is [(supplier_id, price)].
+    other_racks is [(warehouse_id, rack or None)] for the other warehouses; None leaves them unchanged.
     Returns the product_id, or None if nothing was saved."""
     try:
         with transaction() as cursor:
@@ -516,6 +590,13 @@ def save_product(company_id, product_id, data, company_prices, day):
                 cursor.execute(f"INSERT INTO products({', '.join(data)}) VALUES({', '.join(['%s'] * len(data))})",
                                tuple(data.values()))
                 product_id = cursor.lastrowid
+            if other_racks is not None:
+                cursor.execute("DELETE FROM product_racks WHERE company_id=%s AND product_id=%s",
+                               (company_id, product_id))
+                for warehouse_id, rack in other_racks:
+                    cursor.execute("""INSERT INTO product_racks(company_id, product_id, warehouse_id, rack,
+                                      created_by) VALUES(%s,%s,%s,%s,%s)""",
+                                   (company_id, product_id, warehouse_id, rack, actor()))
             for supplier_id, price in company_prices:
                 cursor.execute("""INSERT INTO supplier_prices(company_id, product_id, supplier_id, purchase_price,
                                   price_date, created_by) VALUES(%s,%s,%s,%s,%s,%s)""",

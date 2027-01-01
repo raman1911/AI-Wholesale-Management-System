@@ -89,6 +89,11 @@ TABLES = {
     "warehouse_stock": table("stock_id", f"""company_id int NOT NULL; product_id int NOT NULL;
         warehouse_id int NOT NULL; quantity {QTY} NOT NULL""",
         "UNIQUE KEY one_place (company_id, product_id, warehouse_id)"),
+    # racks in the product's other warehouses; its own warehouse's rack stays in products.rack
+    "product_racks": table("place_id", """company_id int NOT NULL; product_id int NOT NULL;
+        warehouse_id int NOT NULL; rack varchar(50)""",
+        "UNIQUE KEY one_rack_each (company_id, product_id, warehouse_id)",
+        "UNIQUE KEY one_product_each (company_id, warehouse_id, rack)"),
     "stock_holds": table("hold_id", f"""company_id int NOT NULL; product_id int NOT NULL; warehouse_id int NOT NULL;
         kind varchar(10) NOT NULL; quantity {QTY} NOT NULL; note varchar(300); released int NOT NULL DEFAULT 0"""),
     "stock_transfers": table("transfer_id", f"""company_id int NOT NULL; product_id int NOT NULL;

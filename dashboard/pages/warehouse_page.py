@@ -60,12 +60,16 @@ def worth(x):
 
 
 def low_lines(lines):
-    return [x for x in lines if x["active"] and x["available"] <= x["minimum"]]
+    # a rack kept for the product in another warehouse, with nothing on it, is not a low stock line
+    return [x for x in lines if x["active"] and x["available"] <= x["minimum"]
+            and (x["home"] or x["stock"] or x["damaged"] or x["reserved"])]
 
 
 def warehouse_page(company_id):
     message = st.session_state.pop("warehouse_message", None)
-    if message:
+    if message and inv.NO_RACK in message:
+        st.warning(message, icon="⚠️")
+    elif message:
         st.toast(message, icon="✅")
     edit = can("Warehouse", "Edit")
     warehouses, lines = inv.get_warehouses(company_id), inv.stock_by_location(company_id)
@@ -368,7 +372,9 @@ def layout(company_id, w, lines):
     for rack, rows in racks.items():
         first = rows[0]
         st.markdown(f"**{rack}** · {first.get('rack_code') or '-'} · {first.get('floor') or 'Floor not set'}")
-        st.caption(f"Stored product categories: {categories_on(lines, w['warehouse_id'], rack)}")
+        holder = [x["product"] for x in lines if x["warehouse_id"] == w["warehouse_id"] and x["rack"] == rack]
+        st.caption(f"Product: {', '.join(holder) or 'Empty'} · "
+                   f"Categories: {categories_on(lines, w['warehouse_id'], rack)}")
 
 
 @st.dialog("Add transfer")

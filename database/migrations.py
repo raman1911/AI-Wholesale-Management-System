@@ -254,7 +254,8 @@ MIGRATIONS = [(1, "rename old tables and columns", rename_old_names),
               (23, "measure of the unit quantity", create_missing),
               (24, "opening order slips", create_missing),
               (25, "unit renamed to packaging type", create_missing),
-              (26, "units list", create_missing)]
+              (26, "units list", create_missing),
+              (27, "a rack for each warehouse of a product", create_missing)]
 
 
 def _applied(cursor):

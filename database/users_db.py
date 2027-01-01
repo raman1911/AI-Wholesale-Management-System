@@ -564,12 +564,18 @@ def set_status(company_id, table, item_id, active):
                             (int(active), actor(), item_id, company_id))
     if saved and table == "products":
         if not active:
+            _execute_commit("DELETE FROM product_racks WHERE product_id=%s AND company_id=%s", (item_id, company_id))
             _execute_commit("UPDATE products SET rack=NULL WHERE product_id=%s AND company_id=%s",
                             (item_id, company_id))
         else:     # made inactive before this change: drop a rack that another product now holds
             _execute_commit("""UPDATE products p JOIN products o ON o.company_id=p.company_id
                                AND o.product_id<>p.product_id AND o.warehouse=p.warehouse AND o.rack=p.rack
                                AND COALESCE(o.is_active,1)=1
+                               SET p.rack=NULL WHERE p.product_id=%s AND p.company_id=%s""", (item_id, company_id))
+            _execute_commit("""UPDATE products p JOIN warehouses w ON w.company_id=p.company_id
+                               AND LOWER(w.name)=LOWER(TRIM(p.warehouse))
+                               JOIN product_racks r ON r.company_id=p.company_id AND r.warehouse_id=w.warehouse_id
+                               AND r.rack=p.rack AND r.product_id<>p.product_id
                                SET p.rack=NULL WHERE p.product_id=%s AND p.company_id=%s""", (item_id, company_id))
     return saved
 
