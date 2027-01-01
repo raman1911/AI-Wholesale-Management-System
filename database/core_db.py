@@ -1,7 +1,6 @@
 """core_db: shared query and transaction helpers."""
 import logging
 import queue
-import time
 import mysql.connector
 from contextlib import contextmanager
 from decimal import Decimal
@@ -61,15 +60,28 @@ _idle = queue.LifoQueue(maxsize=8)
 
 
 def _take():
-    while True:
-        try:
-            conn, used = _idle.get_nowait()
-        except queue.Empty:
-            return open_connection()
-        # only a connection that has waited a while is checked, as the check is a trip to the server
-        if time.monotonic() - used < 60 or conn.is_connected():
-            return conn
+    """A kept connection if there is one, otherwise a new one."""
+    try:
+        return _idle.get_nowait()
+    except queue.Empty:
+        return open_connection()
+
+
+def _cursor(conn, dictionary):
+    """(connection, cursor). Making a cursor also checks that the connection is alive. The server
+    closes connections that have been quiet, so a dead one is replaced here, before any query runs."""
+    try:
+        return conn, conn.cursor(dictionary=dictionary, buffered=True)
+    except mysql.connector.Error:
         _close(conn)
+    conn = open_connection()
+    if conn is None:
+        raise DatabaseError("Cannot connect to the database.")
+    try:
+        return conn, conn.cursor(dictionary=dictionary, buffered=True)
+    except mysql.connector.Error as error:
+        _close(conn)
+        raise _error(error) from error
 
 
 def _close(conn):
@@ -82,7 +94,7 @@ def _close(conn):
 def _give_back(conn, clean):
     if clean:
         try:
-            _idle.put_nowait((conn, time.monotonic()))
+            _idle.put_nowait(conn)
             return
         except queue.Full:
             pass
@@ -95,9 +107,9 @@ def transaction(dictionary=False, write=True):
     conn = _take()
     if conn is None:
         raise DatabaseError("Cannot connect to the database.")
-    cursor, clean = None, False
+    conn, cursor = _cursor(conn, dictionary)
+    clean = False
     try:
-        cursor = conn.cursor(dictionary=dictionary, buffered=True)
         if write:
             conn.start_transaction()
         yield cursor
@@ -111,8 +123,7 @@ def transaction(dictionary=False, write=True):
         clean = _rollback(conn)
         raise
     finally:
-        if cursor is not None:
-            cursor.close()
+        cursor.close()
         _give_back(conn, clean)
 
 
