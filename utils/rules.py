@@ -30,7 +30,7 @@ def active(rows):
 def size(product):
     """Pack size like '5 kg'."""
     quantity = float(product.get("unit_quantity") or 0)
-    measure = product.get("unit_measure") or product.get("unit") or ""      # a packet of 6 kg shows as 6 kg
+    measure = product.get("unit_measure") or product.get("packaging_type") or ""      # a packet of 6 kg shows as 6 kg
     return f"{quantity:g} {measure}".strip() if quantity else ""
 
 
@@ -84,7 +84,7 @@ def with_sizes(names, products):
 
 def base_size(product):
     """Pack size in the smallest unit, so 1 kg and 1000 g compare as equal."""
-    unit = (product.get("unit_measure") or product.get("unit") or "").strip().lower()
+    unit = (product.get("unit_measure") or product.get("packaging_type") or "").strip().lower()
     quantity = float(product.get("unit_quantity") or 0) * (1000 if unit in ("kg", "l") else 1)
     return quantity, {"kg": "g", "l": "ml"}.get(unit, unit)
 

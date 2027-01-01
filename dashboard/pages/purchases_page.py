@@ -99,7 +99,7 @@ def show_items(items, products, key):
     for number, item in enumerate(with_list_prices(items, products)):
         col1, col2, col3, col4 = st.columns([4, 2, 3, 1])
         col1.write(f"{number + 1}. {item['product_name']}")
-        col2.write(f"{item['quantity']} {item['unit'] or ''}")
+        col2.write(f"{item['quantity']} {item['packaging_type'] or ''}")
         if item["rate"] is None:
             col3.write("No purchase price")
             missing.append(item["product_name"])
@@ -173,7 +173,7 @@ def opening_bill(company_id):
                 same["quantity"] = show_quantity(same["quantity"] + quantity)
             else:
                 items.append({"product_id": product["product_id"], "product_name": pack_label(product),
-                              "unit": product.get("unit"), "quantity": show_quantity(quantity)})
+                              "packaging_type": product.get("packaging_type"), "quantity": show_quantity(quantity)})
             st.session_state["open_n"] = n + 1
             st.rerun(scope="fragment")
     if not items:
@@ -271,7 +271,7 @@ def new_order(company_id):
                 same["quantity"] = show_quantity(same["quantity"] + quantity)
             else:
                 items.append({"product_id": product["product_id"], "product_name": pack_label(product),
-                              "unit": product.get("unit"), "quantity": show_quantity(quantity)})
+                              "packaging_type": product.get("packaging_type"), "quantity": show_quantity(quantity)})
             st.session_state.pop(f"last_order_{company_id}", None)
             st.rerun(scope="fragment")
 
@@ -359,7 +359,7 @@ def slip_view(company_id, row):
     items = order_items(company_id, order["order_id"])
     if order["expected_date"]:
         st.write(f"**Expected delivery:** {order['expected_date']}")
-    st.dataframe([{"Sr No": n, "Item": i["product_name"], "Quantity": f"{float(i['quantity']):g} {i['unit'] or ''}",
+    st.dataframe([{"Sr No": n, "Item": i["product_name"], "Quantity": f"{float(i['quantity']):g} {i['packaging_type'] or ''}",
                    "Rate (₹)": "-" if i["rate"] is None else f"{float(i['rate']):,.2f}"}
                   for n, i in enumerate(items, start=1)], hide_index=True)
     for name, value in order_totals(order, items):

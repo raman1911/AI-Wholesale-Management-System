@@ -45,8 +45,23 @@ def rename_old_names(cursor):
                            "timestamp NULL DEFAULT CURRENT_TIMESTAMP")
 
 
+def rename_unit_to_packaging_type(cursor):
+    """The units table and the products' unit column are now called packaging type. Data is kept."""
+    tables = _tables(cursor)
+    if "units" in tables and "packaging_types" not in tables:
+        cursor.execute("RENAME TABLE `units` TO `packaging_types`")
+    for table, old, new in (("packaging_types", "unit_id", "packaging_type_id"),
+                            ("packaging_types", "unit_type", "type_group"),
+                            ("products", "unit", "packaging_type"),
+                            ("purchase_order_items", "unit", "packaging_type")):
+        columns = _columns(cursor, table)
+        if old in columns and new not in columns:
+            cursor.execute(f"ALTER TABLE `{table}` RENAME COLUMN `{old}` TO `{new}`")
+
+
 def create_missing(cursor):
     """New tables, then columns that older tables do not have."""
+    rename_unit_to_packaging_type(cursor)     # first, or empty new ones would be made beside the old
     existing = _tables(cursor)
     for name in TABLES:
         # TiDB checks foreign keys even for IF NOT EXISTS, so skip tables that are already there
@@ -191,7 +206,7 @@ def add_product_setup(cursor):
                       WHERE permissions IS NOT NULL""")
     for name, symbol, kind in (("pieces", "pcs", "Count"), ("boxes", "box", "Count"), ("kg", "kg", "Weight"),
                                ("grams", "g", "Weight"), ("litres", "L", "Volume"), ("metres", "m", "Length")):
-        cursor.execute("UPDATE units SET symbol=%s, unit_type=%s WHERE LOWER(name)=%s AND symbol IS NULL",
+        cursor.execute("UPDATE packaging_types SET symbol=%s, type_group=%s WHERE LOWER(name)=%s AND symbol IS NULL",
                        (symbol, kind, name))
 
 
@@ -237,7 +252,8 @@ MIGRATIONS = [(1, "rename old tables and columns", rename_old_names),
               (21, "separate subcategories table", split_subcategories),
               (22, "supplier return slips", add_return_slips),
               (23, "measure of the unit quantity", create_missing),
-              (24, "opening order slips", create_missing)]
+              (24, "opening order slips", create_missing),
+              (25, "unit renamed to packaging type", create_missing)]
 
 
 def _applied(cursor):

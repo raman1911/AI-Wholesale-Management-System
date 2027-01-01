@@ -64,13 +64,13 @@ def get_return_lines(company_id, kind, party_id, bill_number):
 
 
 def get_bill_items(company_id, supplier_id, bill_number):
-    query = """SELECT pr.product_name, pr.unit, pr.unit_quantity, pr.unit_measure, p.quantity, p.purchase_price, p.total_amount
+    query = """SELECT pr.product_name, pr.packaging_type, pr.unit_quantity, pr.unit_measure, p.quantity, p.purchase_price, p.total_amount
                FROM purchases p LEFT JOIN products pr ON pr.product_id = p.product_id
                WHERE p.company_id=%s AND p.supplier_id=%s AND p.bill_number=%s"""
     items = _fetch_all(query, (company_id, supplier_id, bill_number))
     for item in items:
         if item["unit_quantity"]:
-            item["product_name"] = f"{item['product_name']} ({float(item['unit_quantity']):g} {item['unit_measure'] or item['unit'] or ''})"
+            item["product_name"] = f"{item['product_name']} ({float(item['unit_quantity']):g} {item['unit_measure'] or item['packaging_type'] or ''})"
     return items
 
 
@@ -129,8 +129,8 @@ def create_order(company_id, supplier_id, order_date, items, expected=None, term
             order_id = cursor.lastrowid
             for item in items:
                 cursor.execute("""INSERT INTO purchase_order_items(company_id, order_id, product_id, product_name,
-                                  unit, quantity, rate, created_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
-                               (company_id, order_id, item["product_id"], item["product_name"], item["unit"],
+                                  packaging_type, quantity, rate, created_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                               (company_id, order_id, item["product_id"], item["product_name"], item["packaging_type"],
                                 item["quantity"], item.get("rate"), actor()))
         return order_id
     except DatabaseError:
@@ -146,7 +146,7 @@ def get_orders(company_id):
 
 
 def get_order_items(company_id, order_id):
-    query = f"""SELECT i.product_id, COALESCE({product_label('p')}, i.product_name) AS product_name, i.unit, i.quantity, i.received_quantity, i.rate
+    query = f"""SELECT i.product_id, COALESCE({product_label('p')}, i.product_name) AS product_name, i.packaging_type, i.quantity, i.received_quantity, i.rate
                FROM purchase_order_items i JOIN purchase_orders o ON o.order_id = i.order_id
                LEFT JOIN products p ON p.product_id = i.product_id AND p.company_id = o.company_id
                WHERE o.company_id=%s AND o.order_id=%s ORDER BY i.item_id"""

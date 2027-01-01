@@ -420,7 +420,7 @@ def layout(company_id, w, lines):
 
 
 def stock_row(x):
-    return {"Warehouse": x["warehouse"], "Product": x["product"], "Unit": x["unit"], "Stock": x["stock"],
+    return {"Warehouse": x["warehouse"], "Product": x["product"], "Packaging Type": x["packaging_type"], "Stock": x["stock"],
             "Damaged": x["damaged"], "Reserved": x["reserved"], "Available": x["available"]}
 
 
@@ -462,7 +462,7 @@ def stock(company_id, place, lines):
             listing(f"{place} - Current inventory", [{
                 "Product": x["product"], "SKU": x["sku"], "Rack": x["rack"].split(" / ")[0],
                 "Total stock": x["stock"], "Reserved": x["reserved"], "Damaged": x["damaged"],
-                "Available": x["available"], "Unit": x["unit"],
+                "Available": x["available"], "Packaging Type": x["packaging_type"],
                 "Received": moved.get(x["product"], [0.0, 0.0])[0],
                 "Dispatched": moved.get(x["product"], [0.0, 0.0])[1],
                 "Stock value": round(worth(x), 2)} for x in lines], "current_inventory",
@@ -495,7 +495,7 @@ def add_transfer(company_id, warehouses, lines):
                           if w["is_active"] and w["warehouse_id"] != source_id], format_func=names.get)
     items = {x["product_id"]: x for x in sources if x["warehouse_id"] == source_id}
     source = items[st.selectbox("Product", list(items), format_func=lambda i: items[i]["product"])]
-    st.info(f"Available stock: {source['available']:g} {source['unit']}")
+    st.info(f"Available stock: {source['available']:g} {source['packaging_type']}")
     amount = st.number_input("Transfer quantity", min_value=0.0, format="%g")
     note = st.text_input("Transfer note", max_chars=300).strip()
     st.text_input("Requested by", st.session_state["user"].get("username", "You"), disabled=True)

@@ -28,7 +28,7 @@ def rows_of(table, company_id, order):
     return _fetch_all(f"SELECT * FROM {table} WHERE company_id=%s ORDER BY {order}", (company_id,))
 
 
-# ---- categories, brands and units. Products store their names, so a rename updates the products too.
+# ---- categories, brands and packaging types. Products store their names, so a rename updates the products too.
 def get_categories(company_id):
     return rows_of("categories", company_id, "parent, name")
 
@@ -37,38 +37,30 @@ def get_brands(company_id):
     return rows_of("brands", company_id, "name")
 
 
-def get_packages(company_id):
-    return rows_of("package_types", company_id, "name")
-
-
-def get_units(company_id):
-    return rows_of("units", company_id, "name")
+def get_packaging_types(company_id):
+    return rows_of("packaging_types", company_id, "name")
 
 
 def import_from_products(company_id):
-    """Adds the categories, brands and units already typed on products to the master lists."""
-    products = _fetch_all("SELECT category, sub_category, brand, unit, package_type FROM products WHERE company_id=%s", (company_id,))
+    """Adds the categories, brands and packaging types already typed on products to the master lists."""
+    products = _fetch_all("SELECT category, sub_category, brand, packaging_type FROM products WHERE company_id=%s",
+                          (company_id,))
     have_c = {(c["parent"].lower(), c["name"].lower()) for c in get_categories(company_id)}
     have_b = {b["name"].lower() for b in get_brands(company_id)}
-    have_u = {u["name"].lower() for u in get_units(company_id)}
-    have_p = {x["name"].lower() for x in get_packages(company_id)}
+    have_p = {x["name"].lower() for x in get_packaging_types(company_id)}
     for p in products:
-        pack = (p["package_type"] or "").strip()
-        if pack and pack.lower() not in have_p:
-            add_row("package_types", {"company_id": company_id, "name": pack, "is_active": 1})
-            have_p.add(pack.lower())
         main, sub = (p["category"] or "").strip(), (p["sub_category"] or "").strip()
         for parent, name in (("", main), (main, sub)):
             if name and (parent.lower(), name.lower()) not in have_c:
                 add_row("categories", {"company_id": company_id, "parent": parent, "name": name, "is_active": 1})
                 have_c.add((parent.lower(), name.lower()))
-        brand, unit = (p["brand"] or "").strip(), (p["unit"] or "").strip()
+        brand, pack = (p["brand"] or "").strip(), (p["packaging_type"] or "").strip()
         if brand and brand.lower() not in have_b:
             add_row("brands", {"company_id": company_id, "name": brand, "is_active": 1})
             have_b.add(brand.lower())
-        if unit and unit.lower() not in have_u:
-            add_row("units", {"company_id": company_id, "name": unit, "base_unit": "", "factor": 1, "is_active": 1})
-            have_u.add(unit.lower())
+        if pack and pack.lower() not in have_p:
+            add_row("packaging_types", {"company_id": company_id, "name": pack, "factor": 1, "is_active": 1})
+            have_p.add(pack.lower())
 
 
 def rename_category(company_id, row, name, description, active):
@@ -123,8 +115,8 @@ def delete_category(company_id, row, move_to=None):
         return False
 
 
-def rename_brand_or_unit(company_id, table, column, key, row, data):
-    """table is brands or units. column is the products column that stores the name."""
+def rename_brand(company_id, table, column, key, row, data):
+    """table is brands. column is the products column that stores the name."""
     data = {**data, "updated_by": actor()}
     try:
         with transaction() as cursor:
@@ -134,9 +126,6 @@ def rename_brand_or_unit(company_id, table, column, key, row, data):
             if data["name"] != row["name"]:
                 cursor.execute(f"UPDATE products SET {column}=%s WHERE company_id=%s AND {column}=%s",
                                (data["name"], company_id, row["name"]))
-                if table == "units":
-                    cursor.execute("UPDATE units SET base_unit=%s WHERE company_id=%s AND base_unit=%s",
-                                   (data["name"], company_id, row["name"]))
         return True
     except DatabaseError:
         return False
@@ -146,11 +135,9 @@ def name_use(company_id, column, name):
     return _fetch_all(f"SELECT product_name FROM products WHERE company_id=%s AND {column}=%s", (company_id, name))
 
 
-def delete_brand_or_unit(company_id, table, column, key, row, move_to=None):
+def delete_brand(company_id, table, column, key, row, move_to=None):
     if name_use(company_id, column, row["name"]) and not move_to:
         return False
-    if table == "units" and any(u["base_unit"] == row["name"] for u in get_units(company_id)):
-        return False     # other units are defined from this one
     try:
         with transaction() as cursor:
             if move_to:
@@ -216,7 +203,7 @@ def stock_by_location(company_id):
             name = names.get(wid) or (p.get("warehouse") if wid == home else None) or UNASSIGNED
             lines.append({"product_id": pid, "product": p["product_name"], "warehouse_id": wid, "warehouse": name,
                           "stock": round(total, 3), "damaged": damaged, "reserved": reserved,
-                          "available": round(total - damaged - reserved, 3), "unit": p["unit"] or "",
+                          "available": round(total - damaged - reserved, 3), "packaging_type": p["packaging_type"] or "",
                           "rate": float(p["purchase_price"] or 0), "active": p.get("is_active") != 0,
                           "minimum": float(p["minimum_stock"] or 0), "home": wid == home})
     return lines
@@ -426,27 +413,27 @@ def get_product_by_id(product_id, company_id):
     return _fetch_one(query, (product_id, company_id))
 
 
-def add_product(company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, same_name_ok=False):
+def add_product(company_id, product_name, category, brand, packaging_type, purchase_price, selling_price, stock_quantity, minimum_stock, description, same_name_ok=False):
     if not same_name_ok and product_exists(company_id, product_name):
         return False
 
-    query = """INSERT INTO products(company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
+    query = """INSERT INTO products(company_id, product_name, category, brand, packaging_type, purchase_price, selling_price, stock_quantity, minimum_stock, description) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
 
-    product_id = _execute_commit(query, (company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description), fetch_lastrow=True)
+    product_id = _execute_commit(query, (company_id, product_name, category, brand, packaging_type, purchase_price, selling_price, stock_quantity, minimum_stock, description), fetch_lastrow=True)
     if product_id:
         record_prices(company_id)
     return product_id
 
 
-def update_product(product_id, company_id, product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, same_name_ok=False):
+def update_product(product_id, company_id, product_name, category, brand, packaging_type, purchase_price, selling_price, stock_quantity, minimum_stock, description, same_name_ok=False):
     query = """UPDATE products
-    SET product_name=%s, category=%s, brand=%s, unit=%s, purchase_price=%s, selling_price=%s, stock_quantity=%s, minimum_stock=%s, description=%s
+    SET product_name=%s, category=%s, brand=%s, packaging_type=%s, purchase_price=%s, selling_price=%s, stock_quantity=%s, minimum_stock=%s, description=%s
     WHERE product_id=%s AND company_id=%s
     """
 
     old = _fetch_one("SELECT stock_quantity FROM products WHERE product_id=%s AND company_id=%s",
                      (product_id, company_id))
-    saved = _execute_commit(query, (product_name, category, brand, unit, purchase_price, selling_price, stock_quantity, minimum_stock, description, product_id, company_id))
+    saved = _execute_commit(query, (product_name, category, brand, packaging_type, purchase_price, selling_price, stock_quantity, minimum_stock, description, product_id, company_id))
     if saved:
         change = qty(stock_quantity) - qty(old["stock_quantity"] or 0) if old else 0
         if change:     # logged so past stock levels can be worked out
@@ -578,12 +565,12 @@ def price_list(company_id):
 
 
 def packed_products(company_id):
-    return _fetch_all("""SELECT product_id, product_name, package_type, units_per_pack, unit FROM products
+    return _fetch_all("""SELECT product_id, product_name, package_type, units_per_pack, packaging_type FROM products
                          WHERE company_id=%s AND units_per_pack > 0 ORDER BY product_name""", (company_id,))
 
 
 def products_by_category(company_id):
-    return _fetch_all("""SELECT category, sub_category, product_name, brand, unit, stock_quantity FROM products
+    return _fetch_all("""SELECT category, sub_category, product_name, brand, packaging_type, stock_quantity FROM products
                          WHERE company_id=%s ORDER BY category, sub_category, product_name""", (company_id,))
 
 

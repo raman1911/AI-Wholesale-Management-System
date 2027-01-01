@@ -394,7 +394,7 @@ def smart_advisor(company_id):
                       "Cost (₹)": round(price * row["need"], 2)})
         if supplier:
             orders.setdefault(supplier["supplier_id"], []).append(
-                {"product_id": p["product_id"], "product_name": label(p), "unit": p["unit"], "quantity": row["need"]})
+                {"product_id": p["product_id"], "product_name": label(p), "packaging_type": p["packaging_type"], "quantity": row["need"]})
 
     if not table:
         st.success("No restock needed. Waiting orders are already counted.")

@@ -558,7 +558,7 @@ def setup_alert(company_id):
         if missing:
             lines.append(f"**{title} to add:** {', '.join(sorted(missing))}")
     if lines:
-        st.warning("Add in this order: category, brand, unit, then product.\n\n" + "\n\n".join(lines))
+        st.warning("Add in this order: category, brand, packaging type, then product.\n\n" + "\n\n".join(lines))
 
 # ========== sections ==========
 # Only the chosen section of a page is loaded. st.tabs would run every one of them.

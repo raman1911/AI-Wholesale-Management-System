@@ -53,7 +53,7 @@ TABLES = {
         delivery_address varchar(300); price_category varchar(30); credit_limit {MONEY} DEFAULT 0;
         is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY one_customer (company_id, name, phone)"),
     "products": table("product_id", f"""company_id int NOT NULL; product_name varchar(100) NOT NULL;
-        category varchar(100); brand varchar(100); unit varchar(20); purchase_price {MONEY};
+        category varchar(100); brand varchar(100); packaging_type varchar(20); purchase_price {MONEY};
         selling_price {MONEY}; stock_quantity {QTY} DEFAULT 0; minimum_stock {QTY} DEFAULT 0;
         sub_category varchar(50); unit_quantity {QTY}; unit_measure varchar(10);
         barcode varchar(50); hsn_code varchar(20); manufacturer varchar(100); origin varchar(50);
@@ -70,10 +70,10 @@ TABLES = {
         "UNIQUE KEY subcategory_name (company_id, category_id, name)"),
     "brands": table("brand_id", """company_id int NOT NULL; name varchar(100) NOT NULL;
         is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY brand_name (company_id, name)"),
-    "units": table("unit_id", """company_id int NOT NULL; name varchar(20) NOT NULL;
-        symbol varchar(10); unit_type varchar(30);
+    "packaging_types": table("packaging_type_id", """company_id int NOT NULL; name varchar(20) NOT NULL;
+        symbol varchar(10); type_group varchar(30);
         factor decimal(14,4) NOT NULL DEFAULT 1;
-        is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY unit_name (company_id, name)"),
+        is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY packaging_type_name (company_id, name)"),
     "cancelled_bills": table("cancel_id", """company_id int NOT NULL; bill_number varchar(100) NOT NULL;
         customer_name varchar(100); total decimal(12,2); reason varchar(300); details longtext""", mutable=False),
     "warehouses": table("warehouse_id", """company_id int NOT NULL; name varchar(100) NOT NULL;
@@ -125,7 +125,7 @@ TABLES = {
         order_date date NOT NULL; status varchar(20) NOT NULL DEFAULT 'Waiting'; bill_number varchar(50); discount_percent decimal(5,2);
         gst_percent decimal(5,2); delivery decimal(12,2); is_opening int"""),
     "purchase_order_items": table("item_id", f"""company_id int NOT NULL; order_id int NOT NULL;
-        product_id int NOT NULL; product_name varchar(150) NOT NULL; unit varchar(20);
+        product_id int NOT NULL; product_name varchar(150) NOT NULL; packaging_type varchar(20);
         quantity {QTY} NOT NULL; received_quantity {QTY}; rate {MONEY}"""),
     "opening_bills": table(None, """company_id int NOT NULL; supplier_id int NOT NULL;
         bill_number varchar(50) NOT NULL""", "PRIMARY KEY (company_id, supplier_id)"),

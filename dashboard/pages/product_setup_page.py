@@ -1,4 +1,4 @@
-"""Product setup: categories with subcategories, brands and units, and what they are linked to."""
+"""Product setup: categories with subcategories, brands and packaging types, and what they are linked to."""
 import streamlit as st
 
 from utils.rules import label
@@ -9,7 +9,7 @@ from utils.ui import can, section, setup_alert
 from utils.dashboard_charts import kpi_cards, top_bar
 
 PAGE = "Product Setup"
-UNIT_TYPES = ["Count", "Weight", "Volume", "Length", "Other"]
+PACKAGING_GROUPS = ["Count", "Weight", "Volume", "Length", "Other"]
 
 
 def done(message):
@@ -46,7 +46,7 @@ def pick_name(column, label, choices, key):
 def product_rows(products, symbols):
     return [{"Product": label(p), "Category": p.get("category") or "-",
              "Subcategory": p.get("sub_category") or "-", "Brand": p.get("brand") or "-",
-             "Unit": symbols.get(p.get("unit"), p.get("unit")) or "-"} for p in products]
+             "Packaging Type": symbols.get(p.get("packaging_type"), p.get("packaging_type")) or "-"} for p in products]
 
 
 def table_or_note(rows, note):
@@ -58,7 +58,7 @@ def table_or_note(rows, note):
 
 @st.dialog("Details", width="large")
 def view_popup(details, suppliers, products):
-    """suppliers is None for units, which are linked to products only."""
+    """suppliers is None for packaging types, which are linked to products only."""
     for label, value in details.items():
         st.write(f"**{label}:** {value}")
     if suppliers is not None:
@@ -183,25 +183,25 @@ def brand_form(company_id):
             st.error("Could not save. This brand may already exist.")
 
 
-@st.dialog("Add unit")
-def unit_form(company_id):
-    name = st.text_input("Unit name *", max_chars=20, placeholder="Kilogram", key="unit_new").strip()
-    symbol = st.text_input("Symbol *", max_chars=10, placeholder="kg", key="unit_symbol").strip()
-    saved = [u["unit_type"] for u in inv.get_units(company_id) if u.get("unit_type")]
-    types = list({t.casefold(): t for t in UNIT_TYPES + saved}.values())      # no repeats
-    kind = st.selectbox("Unit type *", types, index=None, accept_new_options=True, key="unit_type",
+@st.dialog("Add packaging type")
+def packaging_type_form(company_id):
+    name = st.text_input("Packaging type name *", max_chars=20, placeholder="Packet", key="packaging_type_new").strip()
+    symbol = st.text_input("Symbol *", max_chars=10, placeholder="pkt", key="packaging_type_symbol").strip()
+    saved = [u["type_group"] for u in inv.get_packaging_types(company_id) if u.get("type_group")]
+    types = list({t.casefold(): t for t in PACKAGING_GROUPS + saved}.values())      # no repeats
+    kind = st.selectbox("Type *", types, index=None, accept_new_options=True, key="packaging_type_group",
                         placeholder="Choose a type or type a new one")
     kind = (kind or "").strip()
-    if st.button("Save unit", type="primary"):
+    if st.button("Save packaging type", type="primary"):
         if not name or not symbol or not kind:
-            st.warning("Enter the unit name, symbol and type.")
+            st.warning("Enter the packaging type name, symbol and type.")
         elif len(kind) > 30:
-            st.warning("Keep the unit type within 30 characters.")
-        elif inv.add_row("units", {"company_id": company_id, "name": name, "symbol": symbol,
-                                   "unit_type": kind, "is_active": 1}):
-            done("Unit saved.")
+            st.warning("Keep the type within 30 characters.")
+        elif inv.add_row("packaging_types", {"company_id": company_id, "name": name, "symbol": symbol,
+                                   "type_group": kind, "is_active": 1}):
+            done("Packaging type saved.")
         else:
-            st.error("Could not save. This unit may already exist.")
+            st.error("Could not save. This packaging type may already exist.")
 
 
 # ---------- the list used by all three tabs ----------
@@ -259,21 +259,21 @@ def product_setup_page(company_id):
             c["code"] = next_code(categories)
             inv.update_row("categories", "category_id", company_id, c["category_id"], {"code": c["code"]})
     mains = [c for c in categories if not c["parent"]]
-    brands, units = inv.get_brands(company_id), inv.get_units(company_id)
+    brands, packaging_types = inv.get_brands(company_id), inv.get_packaging_types(company_id)
     suppliers = get_suppliers(company_id)
     products = sorted(inv.get_products(company_id), key=lambda p: p["product_id"], reverse=True)
-    symbols = {u["name"]: u.get("symbol") or u["name"] for u in units}
+    symbols = {u["name"]: u.get("symbol") or u["name"] for u in packaging_types}
 
     def linked(column, name, supplier_field=None):
         same = name.lower()
         sellers = None if not supplier_field else [d for d in suppliers if same in names_in(d.get(supplier_field))]
         return sellers, [p for p in products if (p.get(column) or "").lower() == same]
 
-    view = section(["Overview", "Category", "Brand", "Unit"], "setup")
+    view = section(["Overview", "Category", "Brand", "Packaging Type"], "setup")
     if view == "Overview":
         st.subheader("Overview", anchor=False)
         kpi_cards([("Categories", len(mains)), ("Subcategories", len(categories) - len(mains)),
-                   ("Brands", len(brands)), ("Units", len(units))])
+                   ("Brands", len(brands)), ("Packaging Types", len(packaging_types))])
         head, choice = st.columns([4, 1], vertical_alignment="bottom")
         head.subheader("Linked products", anchor=False)
         count = choice.selectbox("Show", [5, 10, 25, "All"], key="recent_count")
@@ -299,9 +299,10 @@ def product_setup_page(company_id):
         record_list(company_id, "Brand", records, "brands", "brand_id", can_edit, lambda: brand_form(company_id))
     else:
         records = []
-        for u in units:
-            _, items = linked("unit", u["name"])
-            records.append((u, {"Unit": u["name"], "Symbol": u.get("symbol") or "-",
-                                "Type": u.get("unit_type") or "-", "Products": len(items), "Status": status(u)},
+        for u in packaging_types:
+            _, items = linked("packaging_type", u["name"])
+            records.append((u, {"Packaging Type": u["name"], "Symbol": u.get("symbol") or "-",
+                                "Type": u.get("type_group") or "-", "Products": len(items), "Status": status(u)},
                             None, product_rows(items, symbols)))
-        record_list(company_id, "Unit", records, "units", "unit_id", can_edit, lambda: unit_form(company_id))
+        record_list(company_id, "Packaging Type", records, "packaging_types", "packaging_type_id", can_edit,
+                    lambda: packaging_type_form(company_id))

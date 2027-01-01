@@ -66,7 +66,7 @@ def get_sale_bills(company_id):
 
 
 def get_sale_items(company_id, bill_number):
-    query = """SELECT s.product_id, pr.product_name, pr.unit, pr.unit_quantity, pr.unit_measure, s.quantity, s.selling_price, s.total_amount,
+    query = """SELECT s.product_id, pr.product_name, pr.packaging_type, pr.unit_quantity, pr.unit_measure, s.quantity, s.selling_price, s.total_amount,
                       s.hsn_code, s.gst_rate, s.taxable_amount, s.gst_amount, s.tax_inclusive,
                       (SELECT MAX(w.name) FROM warehouses w WHERE w.company_id=s.company_id
                        AND w.warehouse_id=s.warehouse_id) AS warehouse
@@ -75,8 +75,8 @@ def get_sale_items(company_id, bill_number):
     items = _fetch_all(query, (company_id, bill_number))
     for item in items:
         if item["unit_quantity"]:
-            item["product_name"] = f"{item['product_name']} ({float(item['unit_quantity']):g} {item['unit_measure'] or item['unit'] or ''})"
-            item["unit"] = ""
+            item["product_name"] = f"{item['product_name']} ({float(item['unit_quantity']):g} {item['unit_measure'] or item['packaging_type'] or ''})"
+            item["packaging_type"] = ""
     for item in items:
         numbers = _fetch_all("""SELECT serial_no FROM product_serials WHERE company_id=%s AND sale_bill=%s
                                 AND product_id=%s AND status='Sold' ORDER BY serial_id""",

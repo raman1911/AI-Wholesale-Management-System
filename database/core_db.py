@@ -160,4 +160,4 @@ def product_label(t):
     """SQL for a product's shown name, like biscuit (60 kg). t is the products table or its alias."""
     return (f"CASE WHEN {t}.unit_quantity>0 THEN CONCAT({t}.product_name, ' (', "
             f"TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST({t}.unit_quantity AS CHAR))), ' ', "
-            f"COALESCE(NULLIF({t}.unit_measure, ''), {t}.unit, ''), ')') ELSE {t}.product_name END")
+            f"COALESCE(NULLIF({t}.unit_measure, ''), {t}.packaging_type, ''), ')') ELSE {t}.product_name END")
