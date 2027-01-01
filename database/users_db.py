@@ -233,6 +233,12 @@ def username_taken(username, user_id=0):
     return _fetch_one(query, (username, user_id)) is not None
 
 
+def display_name(user_id):
+    """The person's full name, or None if it was never entered."""
+    row = _fetch_one("SELECT name FROM users WHERE user_id=%s", (user_id,))
+    return ((row or {}).get("name") or "").strip() or None
+
+
 def login_email_taken(email, user_id=0):
     query = """SELECT user_id FROM users WHERE login_email=%s AND user_id<>%s
                UNION SELECT company_id FROM companies WHERE login_email=%s"""

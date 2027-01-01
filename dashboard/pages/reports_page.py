@@ -18,8 +18,8 @@ from database.sales_db import get_sale_bills
 from database.users_db import get_company_details
 from utils.dashboard_charts import GREY, VIOLET, bar_chart, kpi_cards, short, short_money, top_bar
 from utils.documents import print_button, to_excel
-from utils.reports import (build_report, employee_table, profit_and_loss, report_pdf, returns_table,
-                           summary_rows)
+from utils.reports import (build_report, employee_table, profit_and_loss, report_charts, report_pdf,
+                           returns_table, summary_rows, summary_text)
 from utils.rules import active, label
 from utils.ui import section
 
@@ -137,6 +137,10 @@ def overall_report(company_id):
     day = col2.date_input("Any date inside the period", date.today())
     data = build_report(company_id, kind, day)
     st.subheader(data["title"], anchor=False)
+    with st.container(border=True):
+        for title, paragraph in summary_text(data):
+            st.markdown(f"**{title}**")
+            st.write(paragraph)
     for column, (name, value) in zip(st.columns(4), data["now"].items()):
         old = data["before"][name]
         change = f"{(value - old) / abs(old) * 100:+.1f}%" if old else None
@@ -144,29 +148,15 @@ def overall_report(company_id):
     kpi_cards([("Stock value", short_money(data["stock_value"])),
                ("To collect (all dates)", short_money(data["to_collect"])),
                ("To pay (all dates)", short_money(data["to_pay"]))])
+    columns = st.columns(2)
+    for number, (title, figure) in enumerate(report_charts(data)):
+        with columns[number % 2].container(border=True):
+            st.markdown(f"**{title}**")
+            st.pyplot(figure)
     if data["notes"]:
         with st.container(border=True):
-            st.markdown("**Findings and recommendations**")
+            st.markdown("**Conclusion and recommendations**")
             st.markdown("\n".join(f"- {note}" for note in data["notes"]))
-    with st.container(border=True):
-        st.markdown("**Sales trend**")
-        if data["trend"]:
-            figure = bar_chart([str(k) for k, _ in data["trend"]], [float(v) for _, v in data["trend"]])
-            figure.set_size_inches(10, 3.2)
-            if len(data["trend"]) > 15:
-                for text in list(figure.axes[0].texts):
-                    text.remove()
-            st.pyplot(figure)
-        else:
-            st.caption("No data.")
-    left, right = st.columns(2)
-    with left:
-        bars(data["products"], "Top products (₹)")
-        bars(data["customers"], "Top customers (₹)")
-        bars(data["suppliers"], "Purchases by supplier (₹)")
-    with right:
-        bars(data["categories"], "Sales by category (₹)")
-        bars(data["modes"], "Money received by mode (₹)")
     if data["low"]:
         st.markdown("**Reorder list**")
         table([{"No": n, "Product": label(p), "Stock": p["stock_quantity"], "Minimum": p["minimum_stock"]}

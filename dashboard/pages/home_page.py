@@ -17,7 +17,7 @@ from database.finance_db import add_due_recurring, add_due_salaries, get_expense
 from database.purchases_db import get_bills, get_orders
 from database.reports_db import get_sale_lines, money_totals, recent_payments
 from database.sales_db import get_sale_bills
-from database.users_db import get_company_details, get_employees
+from database.users_db import display_name, get_employees
 from utils.dashboard_charts import RED, VIOLET, kpi_cards, short_money, top_bar, trend_chart
 from utils.helpers import figures, show_quantity
 from utils.rules import active, label
@@ -36,9 +36,20 @@ def go(page):
     st.session_state["menu"] = page
 
 
+def greeting():
+    """For example 'Good evening, Ravi', using the name of the person logged in."""
+    user = st.session_state["user"]
+    hour = datetime.now(IST).hour
+    hello = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
+    try:
+        name = display_name(user["user_id"])
+    except DatabaseError:
+        name = None
+    return f"{hello}, {name or user['username']}"
+
+
 def home_page(company_id):
-    add = "➕ Add sale" if can("Sales", "New sale") else None
-    top_bar(company_id, "Home", add, on_add=lambda: go("💰 Sales"))
+    top_bar(company_id, greeting())
     try:
         show_home(company_id)
     except DatabaseError as error:
@@ -52,11 +63,6 @@ def home_page(company_id):
 def show_home(company_id):
     user = st.session_state["user"]
     owner = user["role"] == "Admin"
-    now = datetime.now(IST)
-    hello = "Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 17 else "Good evening"
-    company = (get_company_details(company_id) or {}).get("company_name") or "your business"
-    st.caption(f"{hello}, {'Admin' if owner else user['username']}. "
-               f"{company} on {now:%A, %d %B %Y}.")
 
     may = {"sales": owner or can("Sales"), "purchases": owner or can("Purchase"),
            "stock": owner or can("Products")}

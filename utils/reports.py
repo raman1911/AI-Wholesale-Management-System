@@ -117,24 +117,101 @@ def summary_rows(data):
     return [{"Measure": n, "This period": round(a, 2), "Previous period": round(b, 2)} for n, a, b in rows]
 
 
-def trend_image(trend):
-    figure = Figure(figsize=(7, 2.6), layout="constrained")
-    ax = figure.subplots()
-    sns.barplot(x=[k[5:] for k, _ in trend], y=[v for _, v in trend], color="#6C4CF1", ax=ax)
-    ax.tick_params(axis="x", rotation=45, labelsize=7)
-    ax.tick_params(axis="y", labelsize=8)
-    ax.set_ylabel("Rs.", fontsize=8)
-    sns.despine(ax=ax)
+def summary_text(data):
+    """The report in plain sentences, as [(heading, paragraph)]."""
+    now, before = data["now"], data["before"]
+    money = lambda v: f"Rs. {v:,.2f}"
+    if now["Sales"] or now["Bills"]:
+        text = f"The business made sales of {money(now['Sales'])} from {now['Bills']} bill(s)"
+        if before["Sales"]:
+            change = (now["Sales"] - before["Sales"]) / abs(before["Sales"]) * 100
+            text += f", {'up' if change >= 0 else 'down'} {abs(change):.1f}% from the previous period"
+        text += f". Estimated gross profit was {money(now['Gross profit'])}."
+    else:
+        text = "No sales were recorded in this period."
+    parts = [("Sales performance", text)]
+    if data["products"]:
+        name, amount = data["products"][0]
+        text = f"The best selling product was {name} ({money(amount)})."
+        if data["customers"]:
+            text += f" The largest customer was {data['customers'][0][0]} ({money(data['customers'][0][1])})."
+        parts.append(("Products and customers", text))
+    parts.append(("Purchases and money position",
+                  f"Purchases were {money(now['Purchases'])}. Stock on hand is valued at "
+                  f"{money(data['stock_value'])}. Customers owe {money(data['to_collect'])} and "
+                  f"{money(data['to_pay'])} is payable to suppliers (all dates)."))
+    return parts
+
+
+def report_charts(data):
+    """[(title, figure)] for the screen and the PDF. Charts without data are left out."""
+    colours = ["#2F6FED", "#F59E0B", "#10B981", "#E5484D", "#6C4CF1", "#06B6D4", "#EC4899", "#84CC16"]
+    charts = []
+
+    def new(title):
+        figure = Figure(figsize=(7, 3), layout="constrained")
+        charts.append((title, figure))
+        return figure.subplots()
+
+    def finish(ax):
+        sns.despine(ax=ax)
+        ax.tick_params(labelsize=8)
+        ax.set_xlabel("")
+        ax.set_ylabel("")
+
+    names = ["Sales", "Gross profit", "Purchases"]
+    if any(data[key][n] for key in ("now", "before") for n in names):
+        ax = new("This period and previous period (Rs.)")
+        for shift, key, label_, colour in ((-0.2, "before", "Previous", "#B8C4D9"), (0.2, "now", "This period", "#2F6FED")):
+            bars = ax.bar([i + shift for i in range(3)], [data[key][n] for n in names], 0.4,
+                          label=label_, color=colour)
+            ax.bar_label(bars, fmt="{:,.0f}", fontsize=7)
+        ax.set_xticks(range(3), names)
+        ax.margins(y=0.2)
+        ax.legend(frameon=False, fontsize=8)
+        finish(ax)
+    if data["trend"]:
+        ax = new("Sales trend (Rs.)")
+        days = [date.fromisoformat((k + "-01")[:10]) for k, _ in data["trend"]]
+        labels = [f"{d:%b}" if data["kind"] == "Annual" else f"{d:%d %b}" for d in days]
+        ax.plot(labels, [v for _, v in data["trend"]], marker="o", color="#2F6FED")
+        ax.fill_between(labels, [v for _, v in data["trend"]], alpha=0.1, color="#2F6FED")
+        finish(ax)
+        ax.tick_params(axis="x", rotation=45)
+    for title, key in (("Sales by category", "categories"), ("Money received by mode", "modes")):
+        rows = [(k, v) for k, v in data[key] if v > 0]
+        if rows:
+            ax = new(title)
+            wedges = ax.pie([v for _, v in rows], colors=colours, autopct="%1.0f%%", pctdistance=0.8,
+                            startangle=90, wedgeprops={"width": 0.4}, textprops={"fontsize": 8})[0]
+            ax.legend(wedges, [str(k) for k, _ in rows], frameon=False, fontsize=8,
+                      loc="center left", bbox_to_anchor=(1, 0.5))
+    for title, key in (("Top products (Rs.)", "products"), ("Top customers (Rs.)", "customers"),
+                       ("Purchases by supplier (Rs.)", "suppliers")):
+        if data[key]:
+            ax = new(title)
+            bars = ax.barh([str(k)[:30] for k, _ in data[key]], [v for _, v in data[key]], color="#2F6FED")
+            ax.bar_label(bars, fmt="{:,.0f}", fontsize=7, padding=2)
+            ax.invert_yaxis()
+            ax.margins(x=0.15)
+            finish(ax)
+    return charts
+
+
+def chart_image(figure):
     picture = BytesIO()
-    figure.savefig(picture, format="png", dpi=180)
+    figure.savefig(picture, format="png", dpi=160)
     picture.seek(0)
-    return Image(picture, width=175 * mm, height=65 * mm)
+    return Image(picture, width=175 * mm, height=75 * mm)
 
 
 def report_pdf(company, data):
     styles = getSampleStyleSheet()
     text = lambda v, style="Normal": Paragraph(escape(str(v)), styles[style])
-    story = header(company) + [text(data["title"], "Heading1"), text("Summary", "Heading2")]
+    story = header(company) + [text(data["title"], "Heading1")]
+    for number, (title, paragraph) in enumerate(summary_text(data), start=1):
+        story += [text(f"{number}. {title}", "Heading2"), text(paragraph)]
+    story.append(text("Key figures", "Heading2"))
 
     def table(head, rows):
         t = Table([head] + rows, hAlign="LEFT", colWidths=[176 * mm / len(head)] * len(head))
@@ -145,13 +222,9 @@ def report_pdf(company, data):
     story.append(table(["Measure (Rs. / count)", "This period", "Previous period"],
                        [[r["Measure"]] + [f"{r[k]:,.0f}" if r["Measure"] == "Bills" else f"{r[k]:,.2f}" for k in ("This period", "Previous period")]
                         for r in summary_rows(data)]))
-    story += [text(f"Stock value: Rs. {data['stock_value']:,.2f}   To collect: Rs. {data['to_collect']:,.2f}   "
-                   f"To pay: Rs. {data['to_pay']:,.2f}"),
-              text("Findings and recommendations", "Heading2")]
-    story += [text(f"{n}. {note}") for n, note in enumerate(data["notes"], start=1)]
-
-    if data["trend"]:
-        story += [text("Sales trend", "Heading2"), trend_image(data["trend"])]
+    story.append(text("Charts", "Heading2"))
+    for title, figure in report_charts(data):
+        story.append(KeepTogether([text(title, "Heading3"), chart_image(figure)]))
 
     for title, key in (("Top products", "products"), ("Sales by category", "categories"),
                        ("Top customers", "customers"), ("Money received by mode", "modes"),
@@ -160,6 +233,10 @@ def report_pdf(company, data):
             story += [Spacer(1, 6), KeepTogether([text(title, "Heading2"),
                       table(["Sr No", "Name", "Amount (Rs.)"],
                             [[n, text(k), f"{v:,.2f}"] for n, (k, v) in enumerate(data[key], start=1)])])]
+
+    if data["notes"]:
+        story.append(text("Conclusion and recommendations", "Heading2"))
+        story += [text(f"{n}. {note}") for n, note in enumerate(data["notes"], start=1)]
 
     story += [Spacer(1, 10), text("Profit is an estimate based on current purchase prices.", "Italic")]
     buffer = BytesIO()
