@@ -330,11 +330,12 @@ def directory(company_id, warehouses, lines, transfers, edit):
         st.warning("The 'From' date must be on or before the 'To' date.")
         return
 
+    numbers = {key: n for n, key in enumerate(sorted(w["warehouse_id"] for w in warehouses), 1)}
     found = []
     for w in warehouses:
         mine = [x for x in lines if x["warehouse_id"] == w["warehouse_id"]]
         value = sum(map(worth, mine))
-        row = {"Code": w["code"], "Warehouse": w["name"], "Location": w["address"] or "-",
+        row = {"No": numbers[w["warehouse_id"]], "Code": w["code"], "Warehouse": w["name"], "Location": w["address"] or "-",
                "Manager": staff.get(w["manager_id"], "Owner"), "Products": len(mine),
                "Stock value": f"₹{value:,.2f}", "Status": "Active" if w["is_active"] else "Inactive"}
         added = str(w.get("created_at") or "")[:10]      # From and To use the date it was added
@@ -413,12 +414,13 @@ def view_transfer(company_id, transfer_id, details, can_answer):
 
 def transfer_tab(company_id, warehouses, transfers):
     names = {w["warehouse_id"]: w["name"] for w in warehouses}
+    numbers = {key: n for n, key in enumerate(sorted(t["transfer_id"] for t in transfers), 1)}
     admin = st.session_state["user"]["role"] == "Admin"
     mine = my_warehouses(warehouses)
     if not admin:
         transfers = [t for t in transfers if t["from_id"] in mine or t["to_id"] in mine]
     transfers = sorted(transfers, key=lambda t: t["transfer_id"], reverse=True)     # newest first
-    rows = [{"Transfer ID": f"TRF{t['transfer_id']:03d}", "Date": str(t["created_at"])[:10],
+    rows = [{"No": str(numbers[t["transfer_id"]]), "Transfer ID": f"TRF{t['transfer_id']:03d}", "Date": str(t["created_at"])[:10],
              "Product": t["product_name"], "From": names.get(t["from_id"], inv.UNASSIGNED),
              "To": names.get(t["to_id"], "-"), "Quantity": f"{float(t['quantity']):g}",
              "Status": "Pending" if t["status"] == "Requested" else t["status"],
@@ -461,5 +463,5 @@ def transfer_tab(company_id, warehouses, transfers):
         t, row = found[number]
         view_transfer(company_id, t["transfer_id"], row, admin and t["status"] == "Requested")
 
-    entry_list([row for _, row in found], ["Transfer ID", "Date", "Product", "From", "To", "Quantity", "Status"], view)
+    entry_list([row for _, row in found], ["No", "Transfer ID", "Date", "Product", "From", "To", "Quantity", "Status"], view)
     export_row([row for _, row in found], "transfers", "Transfers")
