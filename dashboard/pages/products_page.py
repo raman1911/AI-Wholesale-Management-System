@@ -256,9 +256,9 @@ def product_form(company_id, p):
     extra["model_number"] = text(st, "Model / Part Number (optional)", "model_number")
     st.divider()
 
-    st.markdown("#### Units")
+    st.markdown("#### Units and Packaging")
     c1, c2, c3 = st.columns([2, 1, 1])
-    unit = pick(c1, "Unit *", "unit", units, once=False, show=lambda n: symbols.get(n, n))
+    unit = pick(c1, "Packaging Type *", "unit", units, once=False, show=lambda n: symbols.get(n, n))
     unit_quantity = c2.number_input("Unit quantity", min_value=0.0, value=float(p.get("unit_quantity") or 0),
                                     key=f"uq_{key}")
     saved_measure = p.get("unit_measure")
@@ -268,7 +268,7 @@ def product_form(company_id, p):
         if x.get("unit_measure"):
             measures.setdefault(x["unit_measure"].lower(), x["unit_measure"])
     options = list(measures.values())
-    unit_measure = c3.selectbox("Measured in", options,
+    unit_measure = c3.selectbox("Unit", options,
                                 index=options.index(measures[saved_measure.lower()]) if saved_measure else None,
                                 placeholder="Select or type", accept_new_options=True, key=f"um_{key}")
     unit_measure = (unit_measure or "").strip() or None
@@ -418,11 +418,11 @@ def product_form(company_id, p):
                          and clean(x["product_name"]) == clean(name)]
             no_size = bool(namesakes) and not (unit_quantity and all(x.get("unit_quantity") for x in namesakes))
         if not (name and category and sub and brand and unit):
-            st.warning("Enter the product name, category, subcategory, brand and unit.")
+            st.warning("Enter the product name, category, subcategory, brand and packaging type.")
         elif len(unit_measure or "") > 10:
-            st.warning("Keep 'Measured in' within 10 characters.")
+            st.warning("Keep 'Unit' within 10 characters.")
         elif unit in PACKAGES and unit_quantity and not unit_measure:
-            st.warning("Choose what the unit quantity is measured in, for example kg.")
+            st.warning("Choose the unit of the quantity, for example kg.")
         elif spec_problem:
             st.warning(spec_problem)
         elif selling <= 0:
@@ -489,7 +489,7 @@ def log_edit(company_id, before, values, extra, changed, saved_prices):
     after.update({k: v for k, v in extra.items() if k != "opening_stock"})
     rows = find_changes(readable(before), readable(after),
                         {"sub_category": "Subcategory", "mrp": "MRP", "hsn_code": "HSN Code",
-                         "unit_quantity": "Unit quantity", "unit_measure": "Measured in", "rack": "Rack"})
+                         "unit_quantity": "Unit quantity", "unit_measure": "Unit", "unit": "Packaging type", "rack": "Rack"})
     rows += [[f"Purchase price ({company})", f"{saved_prices[company]:,.2f}" if company in saved_prices else "-",
               f"{price:,.2f}"] for company, (_, price) in changed]
     save_history(company_id, "products", before["product_id"], rows)
