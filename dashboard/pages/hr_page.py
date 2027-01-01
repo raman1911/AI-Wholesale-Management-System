@@ -131,9 +131,6 @@ def history_tab(company_id):
              "Attendance": saved.get(d, {}).get("status") or "Not marked",
              "Time in": saved.get(d, {}).get("check_in") or "-",
              "Time out": saved.get(d, {}).get("check_out") or "-"} for d in reversed(dates)]
-    marks = [r["Attendance"] for r in rows]
-    st.caption(" · ".join([f"Working days: {len(rows)}"]
-                          + [f"{m}: {marks.count(m)}" for m in [*MARKS, "Not marked"]]))
     list_view(rows, "history", "attendance", "Attendance", search=False, export=False)
 
 
