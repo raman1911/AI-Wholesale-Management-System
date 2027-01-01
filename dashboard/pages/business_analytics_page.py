@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 import streamlit as st
-from utils.ui import section
+from utils.ui import section, list_view
 from matplotlib.dates import DateFormatter
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
@@ -18,7 +18,7 @@ from database.core_db import _execute_commit, _fetch_all, actor
 
 from ml_models.forecasting import FESTIVALS, daily_table, forecast, out_of_stock, repurchase
 from ml_models.recommendation import business_insights
-from utils.dashboard_charts import header, short
+from utils.dashboard_charts import header, short, short_money, kpi_cards
 from urllib.parse import quote
 from database.products_db import company_prices
 from database.purchases_db import create_order, get_order_items, get_orders, get_suppliers
@@ -148,10 +148,64 @@ def _lines(frame, dates="%d %b"):
     st.pyplot(figure)
 
 
-def _table(df):
-    # "days_of_stock" reads as "Days of stock"; other headings are left as they are
-    title = lambda c: c.replace("_", " ").capitalize() if isinstance(c, str) and "_" in c else c
-    st.dataframe(df.rename(columns=title), width="stretch")
+MONEY_WORDS = ("amount", "price", "revenue", "profit", "spend", "sales", "value", "cost")
+
+
+@st.dialog("Details")
+def _view(row, link=None):
+    for heading, value in row.items():
+        st.write(f"**{heading}:** {value}")
+    if link:
+        st.link_button("📲 Remind on WhatsApp", link)
+
+
+def _readable(df, money=False):
+    """Rows as text the way the Capital page shows them: ₹ amounts, plain dates, clear headings."""
+    if any(df.index.names):
+        df = df.reset_index()
+    df = df.reset_index(drop=True)
+    shown = {}
+    for column in df.columns:
+        values, name = df[column], str(column)
+        heading = name.replace("_", " ").capitalize() if name.islower() else name
+        is_money = "₹" in name or (money and name != "product") or (
+            "%" not in name and any(word in name.lower() for word in MONEY_WORDS))
+        if pd.api.types.is_datetime64_any_dtype(values):
+            values = values.dt.strftime("%Y-%m-%d")
+        elif pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+            style = "₹{:,.2f}" if is_money else "{:,.10g}"
+            values = values.map(lambda v: style.format(round(float(v), 2)), na_action="ignore")
+        shown[heading] = values.astype(object).where(values.notna(), "-")
+    return pd.DataFrame(shown)
+
+
+def _table(df, key, title, money=False, date_column=None, filters=None, links=None):
+    """The list used on other pages: search, filters, one row per record with View, then export.
+    date_column adds From and To boxes and shows the latest 10 first."""
+    rows = _readable(df, money)
+    if rows.empty:
+        st.info("Nothing found.")
+        return
+
+    def actions(i):
+        return [("View", lambda: _view(rows.loc[i].to_dict(), links[i] if links else None))]
+
+    options = {"actions": actions, "filters": filters}
+    if date_column:
+        rows = rows.sort_values(date_column, ascending=False, kind="stable").reset_index(drop=True)
+
+        def dates(columns, table):
+            start = columns[0].date_input("From", None, key=f"{key}_from")
+            end = columns[1].date_input("To", None, key=f"{key}_to")
+            if start:
+                table = table[table[date_column] >= str(start)]
+            if end:
+                table = table[table[date_column] <= str(end)]
+            return table
+
+        options.update(bar=([3, 1.3, 1.3, 1], dates), filters_last=True, latest=lambda: not (
+            st.session_state.get(f"{key}_from") or st.session_state.get(f"{key}_to")))
+    list_view(rows, key, key, title, **options)
 
 
 def _recent(df, date_col, days, back=0):
@@ -178,23 +232,6 @@ def _on_date(df, key, value, series, when, extra=None):
     return number, max(0.0, number + band["low"]), max(0.0, number + band["high"])
 
 
-def overview(sales, buys, costs, items):
-    now, before = _recent(sales, "sale_date", 30), _recent(sales, "sale_date", 30, 30)
-    change = None
-    if before.total_amount.sum():
-        change = f"{(now.total_amount.sum() / before.total_amount.sum() - 1) * 100:+.1f}%"
-    a, b, c = st.columns(3)
-    a.metric("Sales, last 30 days", MONEY(now.total_amount.sum()), change)
-    b.metric("Purchases, last 30 days", MONEY(_recent(buys, "purchase_date", 30).total_amount.sum()))
-    c.metric("Estimated gross profit, 30 days", MONEY(now.profit.sum()))
-    st.subheader("Monthly sales and purchases")
-    _lines(pd.DataFrame({"Sales": _monthly(sales, "sale_date", "total_amount"),
-                                "Purchases": _monthly(buys, "purchase_date", "total_amount")}).fillna(0), "%b %Y")
-    low = int((items.stock_quantity <= items.minimum_stock).sum())
-    if low:
-        st.warning(f"{low} products are at or below minimum stock.")
-
-
 def sales_purchases(sales, buys, festivals=None):
     step = st.radio("Show by", ["Daily", "Weekly", "Monthly", "Yearly"], index=2, horizontal=True)
     rule = {"Daily": "D", "Weekly": "W", "Monthly": "MS", "Yearly": "YS"}[step]
@@ -207,7 +244,7 @@ def sales_purchases(sales, buys, festivals=None):
     if future.empty:
         st.info("Not enough sales history to forecast.")
     else:
-        st.metric("Expected revenue", MONEY(future.Revenue.sum()))
+        st.metric("Expected revenue", short_money(future.Revenue.sum()), border=True)
         if scores:
             # Daily low and high from past test errors.
             band = scores["range"]["Revenue"]
@@ -216,7 +253,8 @@ def sales_purchases(sales, buys, festivals=None):
         st.caption(f"Model: {scores['Model']}. Low and High show past test errors, not a guaranteed range."
                    if scores else "Short history: using the recent average.")
     st.subheader("Best-selling products")
-    _table(sales.groupby("product")[["quantity", "total_amount"]].sum().nlargest(10, "total_amount"))
+    _table(sales.groupby("product")[["quantity", "total_amount"]].sum().nlargest(10, "total_amount"),
+           "best_sellers", "Best-selling products")
 
 
 def inventory(sales, items, extra=None, on_order=None):
@@ -240,9 +278,13 @@ def inventory(sales, items, extra=None, on_order=None):
     view.loc[view.days_of_stock > 180, "status"] = "Overstock"
     view.loc[(view.sold_90_days == 0) & (view.stock_quantity > 0), "status"] = "Dead stock"
     view.loc[view.stockout_date.notna() | (view.days_of_stock <= 14) | (view.stock_quantity <= view.minimum_stock), "status"] = "Reorder"
-    st.metric("Stock value at purchase price", MONEY((items.stock_quantity * items.purchase_price).sum()))
-    pick = st.multiselect("Status", ["Reorder", "Dead stock", "Overstock", "Healthy"])
-    _table(view[view.status.isin(pick)] if pick else view)
+    kpi_cards([("Stock value at purchase price", short_money((items.stock_quantity * items.purchase_price).sum()))])
+
+    def by_status(table):
+        pick = st.multiselect("Status", ["Reorder", "Dead stock", "Overstock", "Healthy"])
+        return table[table["Status"].isin(pick)] if pick else table
+
+    _table(view, "stock_status", "Stock status", filters=by_status)
 
 
 def customers(sales):
@@ -268,7 +310,7 @@ def customers(sales):
         view["buy_in_30_days_%"] = (best.to_numpy(dtype=float) * 100).round()
         st.caption("Repurchase model, tested on the last 30 days: "
                    + ", ".join(f"{name} {value:.2f}" for name, value in scores.items()))
-    _table(view.sort_values("revenue", ascending=False))
+    _table(view.sort_values("revenue", ascending=False), "customer_analysis", "Customers")
 
 
 def suppliers(buys):
@@ -277,26 +319,29 @@ def suppliers(buys):
         return
     _table(buys.groupby("company_name").agg(spend=("total_amount", "sum"), orders=("purchase_date", "nunique"),
                                             last_purchase=("purchase_date", "max"))
-           .sort_values("spend", ascending=False))
+           .sort_values("spend", ascending=False), "supplier_spend", "Suppliers")
     st.subheader("Average price by supplier")
-    _table(buys.pivot_table(index="product", columns="company_name", values="purchase_price", aggfunc="mean"))
+    _table(buys.pivot_table(index="product", columns="company_name", values="purchase_price", aggfunc="mean"),
+           "supplier_prices", "Average price by supplier", money=True)
 
 
 def profitability(sales, costs):
     revenue, gross, spent = sales.total_amount.sum(), sales.profit.sum(), costs.amount.sum()
-    a, b, c = st.columns(3)
-    a.metric("Gross profit (estimate)", MONEY(gross))
-    b.metric("Net profit (estimate)", MONEY(gross - spent))
-    c.metric("Gross margin", f"{gross / revenue * 100 if revenue else 0:.1f}%")
+    kpi_cards([("Gross profit (estimate)", short_money(gross)), ("Net profit (estimate)", short_money(gross - spent)),
+               ("Gross margin", f"{gross / revenue * 100 if revenue else 0:.1f}%")])
     _lines((_monthly(sales, "sale_date", "profit").sub(
         _monthly(costs, "expense_date", "amount"), fill_value=0)).rename("Net profit").to_frame(), "%b %Y")
     for label, key in (("By product", "product"), ("By category", "category")):
         st.subheader(label)
-        _table(sales.groupby(key)[["total_amount", "profit"]].sum().sort_values("profit", ascending=False))
+        _table(sales.groupby(key)[["total_amount", "profit"]].sum().sort_values("profit", ascending=False),
+               f"profit_{key}", f"Profit {label.lower()}")
     st.subheader("Unusual expenses")
     typical = costs.groupby("category").amount.transform("median")
     odd = costs[(costs.amount > typical * 2)]
-    _table(odd) if not odd.empty else st.caption("No expense is over twice its category's usual amount.")
+    if odd.empty:
+        st.caption("No expense is over twice its category's usual amount.")
+    else:
+        _table(odd, "unusual_expenses", "Unusual expenses", date_column="Expense date")
 
 
 def history(company_id, sales, extra=None):
@@ -310,19 +355,19 @@ def history(company_id, sales, extra=None):
             if key == "product_id":
                 per_product = scores["by_series"]
     if rows:
-        _table(pd.DataFrame(rows))
+        _table(pd.DataFrame(rows), "forecast_accuracy", "Forecast accuracy")
     else:
         st.info("Accuracy needs at least 12 weeks of sales.")
     if per_product is not None:
         st.subheader("Demand accuracy by product")
         names = sales.drop_duplicates("product_id").set_index("product_id")["product"]
-        _table(per_product.rename(index=names))
+        _table(per_product.rename(index=names).rename_axis("product"), "demand_accuracy", "Demand accuracy")
     for title, rows, date_col, predicted, actual in (
             ("Demand", get_demand_predictions(company_id), "forecast_date", "predicted_quantity", "quantity"),
             ("Sales", get_sales_predictions(company_id), "prediction_date", "predicted_sales", "total_amount")):
         st.subheader(f"{title}: actual versus predicted")
         if not rows:
-            st.info("No predictions yet. Make one in AI Insights & Recommendations.")
+            st.info("No predictions yet. Make one with the predict buttons above.")
             continue
         df = pd.DataFrame(rows)
         df[date_col] = pd.to_datetime(df[date_col])
@@ -334,11 +379,14 @@ def history(company_id, sales, extra=None):
         if not done.empty:
             error = done.actual - done[predicted]
             nonzero = done.actual != 0
-            a, b, c = st.columns(3)
-            a.metric("MAE", f"{error.abs().mean():,.2f}")
-            b.metric("RMSE", f"{(error ** 2).mean() ** 0.5:,.2f}")
-            c.metric("MAPE", f"{(error[nonzero].abs() / done.actual[nonzero]).mean() * 100:.1f}%" if nonzero.any() else "n/a")
-        _table(df.drop(columns=["prediction_id", "product_id"]))
+            kpi_cards([("MAE", f"{error.abs().mean():,.2f}"), ("RMSE", f"{(error ** 2).mean() ** 0.5:,.2f}"),
+                       ("MAPE", f"{(error[nonzero].abs() / done.actual[nonzero]).mean() * 100:.1f}%"
+                        if nonzero.any() else "n/a")])
+        shown = df.drop(columns=["prediction_id", "product_id"])
+        if title == "Sales":
+            shown = shown.rename(columns={"actual": "actual_sales"})
+        _table(shown, f"predictions_{title.lower()}", f"{title} predictions",
+               date_column=date_col.replace("_", " ").capitalize())
 
 
 # ---------- Smart advisor: restock plan, credit risk, idle stock ----------
@@ -364,20 +412,22 @@ def pending_orders(company_id):
     return pending
 
 
-def smart_advisor(company_id):
-    today = date.today()
+def health(company_id):
     products = active(get_products(company_id))
-    units = sold_recently(get_sale_lines(company_id), today)
+    units = sold_recently(get_sale_lines(company_id), date.today())
     bills = get_sale_bills(company_id)
-
     score, parts = health_score(products, units, bills, get_sale_lines(company_id))
     st.subheader(f"Business health score: {score}/100")
     st.progress(score / 100)
-    for column, (name, value), full in zip(st.columns(4), parts.items(), (30, 30, 25, 15)):
-        column.metric(name, f"{value}/{full}")
+    kpi_cards([(name, f"{value}/{full}") for (name, value), full in zip(parts.items(), (30, 30, 25, 15))])
 
-    # 1. restock plan that becomes order slips
-    st.markdown("### 📦 Smart restock plan")
+
+def restock(company_id):
+    """Restock plan that becomes order slips, then money lying in idle stock."""
+    today = date.today()
+    products = active(get_products(company_id))
+    units = sold_recently(get_sale_lines(company_id), today)
+    st.subheader("📦 Smart restock plan")
     cover = st.slider("Keep stock for how many days?", 7, 60, 14)
     on_order = pending_orders(company_id)
 
@@ -399,8 +449,8 @@ def smart_advisor(company_id):
     if not table:
         st.success("No restock needed. Waiting orders are already counted.")
     else:
-        st.dataframe(table, hide_index=True)
-        st.write(f"**Estimated cost: ₹{cost:,.2f}**")
+        kpi_cards([("Products to order", len(table)), ("Estimated cost", short_money(cost))])
+        _table(pd.DataFrame(table), "restock_plan", "Restock plan")
         if can("Purchase", "New order") and st.button(f"⚡ Create {len(orders)} order slip(s)", type="primary"):
             made = sum(bool(create_order(company_id, supplier_id, today, items))
                        for supplier_id, items in orders.items())
@@ -410,29 +460,33 @@ def smart_advisor(company_id):
     if message:
         st.success(message)
 
-    # 2. who owes money
-    st.markdown("### 💳 Credit risk")
-    risks = credit_risk(bills, today)
-    if not risks:
-        st.success("No customer payment is pending.")
-    shop = (get_company_details(company_id) or {}).get("company_name", "")
-    for n, r in enumerate(risks[:10]):
-        col1, col2 = st.columns([4, 1])
-        mark = {"High": "🔴", "Medium": "🟡", "Low": "🟢"}[r["level"]]
-        col1.write(f"{mark} **{r['name']}**: ₹{r['pending']:,.2f}, oldest bill {r['days']} day(s), {r['level']} risk")
-        text = f"Hello {r['name']}, a payment of Rs. {r['pending']:,.2f} is pending with {shop}. Thank you."
-        if r["phone"]:
-            col2.link_button("📲 Remind", f"https://wa.me/91{r['phone']}?text={quote(text)}")
-
-    # 3. money lying in stock
-    st.markdown("### 🧊 Money stuck in stock")
+    # money lying in stock
+    st.subheader("🧊 Money stuck in stock")
     idle = sorted(((float(p["purchase_price"] or 0) * p["stock_quantity"], p) for p in products
                    if p["stock_quantity"] > 0 and p["product_id"] not in units), key=lambda x: -x[0])
     st.write(f"₹{sum(v for v, _ in idle):,.2f} is in {len(idle)} product(s) with no sale in 30 days.")
     if idle:
-        st.dataframe([{"Sr No": n, "Product": label(p), "Stock": p["stock_quantity"], "Value (₹)": round(v, 2)}
-                      for n, (v, p) in enumerate(idle[:10], start=1)], hide_index=True)
+        _table(pd.DataFrame([{"Sr No": n, "Product": label(p), "Stock": p["stock_quantity"], "Value (₹)": round(v, 2)}
+                             for n, (v, p) in enumerate(idle, start=1)]), "idle_stock", "Money stuck in stock")
     st.caption("Based on the last 30 days of sales. These are estimates to support your decision.")
+
+
+def credit(company_id):
+    st.subheader("💳 Credit risk")
+    risks = credit_risk(get_sale_bills(company_id), date.today())
+    if not risks:
+        st.success("No customer payment is pending.")
+    shop = (get_company_details(company_id) or {}).get("company_name", "")
+    if not risks:
+        return
+    rows, links = [], []
+    for r in risks:
+        rows.append({"Customer": r["name"], "Phone": r["phone"] or "-", "Pending (₹)": float(r["pending"]),
+                     "Oldest bill (days)": r["days"], "Risk": r["level"]})
+        text = f"Hello {r['name']}, a payment of Rs. {r['pending']:,.2f} is pending with {shop}. Thank you."
+        links.append(f"https://wa.me/91{r['phone']}?text={quote(text)}" if r["phone"] else None)
+    st.caption("Press View on a customer to send a reminder.")
+    _table(pd.DataFrame(rows), "credit_risk", "Credit risk", links=links)
 
 
 def festival_rows(company_id):
@@ -445,8 +499,9 @@ def festival_editor(company_id):
     with st.expander("Festival calendar"):
         st.caption(f"Built-in dates run to {FESTIVALS.max():%d-%m-%Y}. Add later and local festivals here.")
         rows = festival_rows(company_id)
-        for row in rows:
-            st.write(f"{pd.Timestamp(row['festival_date']):%d-%m-%Y}: {row['name']}")
+        if rows:
+            _table(pd.DataFrame([{"Date": f"{pd.Timestamp(r['festival_date']):%Y-%m-%d}", "Festival": r["name"]}
+                                 for r in rows]), "festivals", "Festival calendar")
         if st.session_state["user"]["role"] != "Admin":
             return
         day = st.date_input("Festival date", key="festival_date")
@@ -475,31 +530,47 @@ def business_analytics_page_content(company_id):
         st.warning("No products available.")
         return
 
-    view = section(["Overview", "Sales & Purchases", "Inventory", "Customers", "Suppliers", "Profit", "Advisor", "Forecast", "Suggestions", "History"], "analytics")
+    view = section(["Sales & Profit", "Stock", "Customers & Suppliers", "Forecast"], "analytics")
     sales, buys, costs, items = load_data(company_id, products)
     names = dict(zip(items.product_id, items.product_name))     # IDs are the choices; names are labels
     added = pd.DatetimeIndex([row["festival_date"] for row in festival_rows(company_id)])
-    on_order = pending_orders(company_id) if view in ("Inventory", "Suggestions") else {}
+    on_order = pending_orders(company_id) if view == "Stock" else {}
     extra = (load_extra(company_id, sales, items)
-             if view in ("Inventory", "Forecast", "Suggestions", "History") else None)
+             if view in ("Stock", "Forecast") else None)
     if extra:
         extra["festivals"] = added
     if pd.Timestamp.today() + pd.Timedelta(days=90) > FESTIVALS.union(added).max():
-        st.warning("The festival calendar is ending. Add the coming dates in the History section.")
-    if view == "Overview":
-        overview(sales, buys, costs, items)
-    if view == "Sales & Purchases":
+        st.warning("The festival calendar is ending. Add the coming dates in the Forecast tab.")
+    if view == "Sales & Profit":
+        health(company_id)
+        st.subheader("📈 Sales and purchases")
         sales_purchases(sales, buys, added)
-    if view == "Inventory":
-        inventory(sales, items, extra, on_order)
-    if view == "Customers":
-        customers(sales)
-    if view == "Suppliers":
-        suppliers(buys)
-    if view == "Profit":
+        st.subheader("💰 Profit")
         profitability(sales, costs)
-    if view == "Advisor":
-        smart_advisor(company_id)
+
+    if view == "Stock":
+        restock(company_id)
+        with st.expander("All products: stock status"):
+            inventory(sales, items, extra, on_order)
+        with st.expander("More suggestions"):
+            future, _ = _predict(sales, "product_id", "quantity", extra=extra)
+            insights = business_insights(sales, items, future.sum() if not future.empty else pd.Series(dtype=float),
+                                         on_order)
+            st.caption("The restock quantities use the trained demand forecast. The other lists are fixed business "
+                       "rules (counting and thresholds), not machine learning.")
+            for title, table in insights.items():
+                st.markdown(f"**{title}**")
+                if table.empty:
+                    st.caption("Nothing to suggest from the current data.")
+                else:
+                    _table(table, "insight_" + title.lower().replace(" ", "_").replace(",", ""), title)
+
+    if view == "Customers & Suppliers":
+        credit(company_id)
+        st.subheader("👥 Customers")
+        customers(sales)
+        st.subheader("🤝 Suppliers")
+        suppliers(buys)
 
     if view == "Forecast":
         tab1, tab2 = st.columns(2, border=True)     # demand and revenue side by side
@@ -621,21 +692,8 @@ def business_analytics_page_content(company_id):
                     log.exception("Sales forecast failed: %s", e)
                     st.error("The sales forecast could not be completed. Please try again.")
 
-    if view == "Suggestions":
-        future, _ = _predict(sales, "product_id", "quantity", extra=extra)
-        insights = business_insights(sales, items, future.sum() if not future.empty else pd.Series(dtype=float),
-                                     on_order)
-        st.caption("The restock quantities use the trained demand forecast. The other lists are fixed business "
-                   "rules (counting and thresholds), not machine learning.")
-        for title, table in insights.items():
-            st.markdown(f"**{title}**")
-            if table.empty:
-                st.caption("Nothing to suggest from the current data.")
-            else:
-                st.dataframe(table, hide_index=True)
-
-    if view == "History":
-        history(company_id, sales, extra)
+        if st.toggle("Show forecast accuracy and past predictions"):
+            history(company_id, sales, extra)
         festival_editor(company_id)
 
 

@@ -141,7 +141,8 @@ def _sort_key(column):
     if pd.api.types.is_numeric_dtype(column) or pd.api.types.is_datetime64_any_dtype(column):
         return column
     values = column.astype(object).where(column.notna() & ~column.isin(["", "-"]), None)
-    for convert in (pd.to_numeric, lambda v: pd.to_datetime(v, format="%d-%b-%Y %H:%M")):
+    number = lambda v: pd.to_numeric(v.map(lambda x: x.replace("₹", "").replace(",", "") if isinstance(x, str) else x))
+    for convert in (number, lambda v: pd.to_datetime(v, format="%d-%b-%Y %H:%M")):
         try:
             return convert(values)
         except (ValueError, TypeError):
