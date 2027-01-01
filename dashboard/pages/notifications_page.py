@@ -48,8 +48,9 @@ def unread_list(company_id, me, items, tab, empty):
                 for label, approve in (("✅ Approve", True), ("❌ Reject", False)):
                     button.button(label, key=f"{'yes' if approve else 'no'}_{item['key']}", on_click=decide,
                                   args=(company_id, *item["ask"], approve), width="stretch")
-            button.button("✓ Mark as read", key=f"read_{tab}_{item['key']}", on_click=db.mark,
-                          args=(company_id, me, [item["key"]]), width="stretch")
+            if item.get("ask", ("",))[0] != "leave":    # stays until it is approved or rejected
+                button.button("✓ Mark as read", key=f"read_{tab}_{item['key']}", on_click=db.mark,
+                              args=(company_id, me, [item["key"]]), width="stretch")
 
 
 def notifications_page(company_id):
@@ -92,7 +93,7 @@ def notifications_page(company_id):
     waiting = len(approvals)
     alerts = sorted((a for a in alerts if a["key"] not in read), key=lambda a: list(ICONS).index(a["Priority"]))
     activity = [a for a in activity if a["key"] not in read]
-    approvals = [a for a in approvals if a["key"] not in read]
+    approvals = [a for a in approvals if a["key"] not in read or a["ask"][0] == "leave"]
     critical = sum(a["Priority"] == "Critical" for a in alerts)
 
     if not admin:

@@ -6,6 +6,7 @@ from dashboard.settings import company_popup, login_popup, password_popup
 from database.users_db import get_user
 from database.users_db import get_company_details
 from database.users_db import add_history
+from database.hr_db import leave_news
 from database.core_db import DatabaseError
 from utils.ui import can
 from utils.ui import show_timed_success
@@ -154,10 +155,23 @@ def dashboard_page():
         st.info("The owner has not given you access to any page yet.")
     elif st.session_state.get("menu") not in options:
         st.session_state.pop("menu", None)
+    if user["role"] != "Admin":
+        tell_leave_decisions(company_id, user["user_id"])
     menu = sidebar_menu(options, user)
 
     if menu:
         show_page(menu, company_id)
+
+def tell_leave_decisions(company_id, user_id):
+    """A pop-up message, once per login, for each leave that was approved or rejected."""
+    told = st.session_state.setdefault("told_leaves", set())
+    try:
+        for news in leave_news(company_id, user_id):
+            if news["key"] not in told:
+                told.add(news["key"])
+                st.toast(f"{news['message']} See My Attendance.", icon="🔔", duration="long")
+    except DatabaseError:
+        logging.exception("Could not read leave decisions")
 
 def show_page(menu, company_id):
     """Keeps the page in one slot, and clears that slot first when the page changes."""

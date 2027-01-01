@@ -12,7 +12,7 @@ LEAVE_LIMITS = {"Casual": 12, "Sick": 12, "Earned": 15, "Unpaid": None}     # da
 
 
 def staff(company_id, active_only=True):
-    query = """SELECT user_id, COALESCE(NULLIF(name,''), username) AS name, role, department, salary,
+    query = """SELECT user_id, username, COALESCE(NULLIF(name,''), username) AS name, role, department, salary,
                joining_date, is_active FROM users WHERE company_id=%s AND role<>'Admin'"""
     if active_only:
         query += " AND COALESCE(is_active,1)=1"
@@ -56,6 +56,31 @@ def check_out(company_id, user_id, day, clock):
                            (clock, actor(), company_id, user_id, day))
 
 
+# ---------- holidays ----------
+
+def holidays(company_id):
+    return _fetch_all("SELECT holiday_id, holiday_date, name FROM holidays WHERE company_id=%s "
+                      "ORDER BY holiday_date DESC", (company_id,))
+
+
+def add_holiday(company_id, day, name):
+    """False when that date is already a holiday."""
+    if any(h["holiday_date"] == day for h in holidays(company_id)):
+        return False
+    return bool(_execute_commit("INSERT IGNORE INTO holidays(company_id, holiday_date, name, created_by) "
+                                "VALUES(%s,%s,%s,%s)", (company_id, day, name, actor())))
+
+
+def remove_holiday(company_id, holiday_id):
+    return _execute_commit("DELETE FROM holidays WHERE company_id=%s AND holiday_id=%s", (company_id, holiday_id))
+
+
+def working_days(start, end, holiday_dates):
+    """Every date from start to end, without Sundays and holidays."""
+    days = (start + timedelta(days=n) for n in range((end - start).days + 1))
+    return [d for d in days if d.weekday() != 6 and d not in holiday_dates]
+
+
 # ---------- leave ----------
 
 def leaves(company_id, user_id=None):
@@ -66,6 +91,21 @@ def leaves(company_id, user_id=None):
         query += " AND l.user_id=%s"
         params.append(user_id)
     return _fetch_all(query + " ORDER BY l.leave_id DESC", tuple(params))
+
+
+def leave_news(company_id, user_id):
+    """Approved or rejected requests of the last 30 days that the employee has not marked as read."""
+    rows = _fetch_all("""SELECT l.leave_id, l.leave_type, l.from_date, l.to_date, l.status, l.decision_note
+        FROM leave_requests l WHERE l.company_id=%s AND l.user_id=%s AND l.status IN ('Approved','Rejected')
+        AND l.updated_at>=%s AND NOT EXISTS (SELECT 1 FROM notification_reads n WHERE n.company_id=l.company_id
+        AND n.user_id=l.user_id AND n.alert_key=CONCAT('myleave:', l.leave_id)) ORDER BY l.updated_at DESC""",
+                      (company_id, user_id, date.today() - timedelta(days=30)))
+    for r in rows:
+        r["key"] = f"myleave:{r['leave_id']}"
+        r["message"] = (f"Your {r['leave_type'].lower()} leave from {r['from_date']:%d-%b-%Y} to "
+                        f"{r['to_date']:%d-%b-%Y} was {r['status'].lower()}."
+                        + (f" Note: {r['decision_note']}" if r["decision_note"] else ""))
+    return rows
 
 
 def used_days(company_id, user_id, leave_type, year):

@@ -5,7 +5,6 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 from utils.ui import list_view, section
-from utils.ui import list_controls
 
 from database.users_db import get_user, save_access, add_log, get_log
 from database.users_db import (
@@ -23,7 +22,7 @@ from utils.dashboard_charts import kpi_cards
 from database.billing_db import query_value
 
 MOBILE = r"[6-9][0-9]{9}"
-ROLES = ["Manager", "Sales Person", "Purchase Person", "Store Keeper"]
+ROLES = ["Manager", "HR", "Sales Person", "Purchase Person", "Store Keeper"]
 GENDERS = ["Male", "Female", "Other"]
 DEPARTMENTS = ["Sales", "Purchase", "Store", "Accounts", "Administration", "Other"]
 JOB_TYPES = ["Full-time", "Part-time", "Contract", "Intern"]
@@ -44,36 +43,30 @@ def employee_id(user_id):
 
 
 def employees_page_content(company_id):
-    st.subheader("Employee directory", anchor=False)
-
     show_timed_success(st, "employee")
     employees = get_employees(company_id)
-
-    # search and filter
-    col1, col2 = st.columns([3, 1])
-    search = col1.text_input("🔍 Search ID, name or phone").strip().lower()
-    custom_roles = sorted({e["role"] for e in employees if e["role"]} - set(ROLES))
-    role = col2.selectbox("Designation", ["All"] + ROLES + custom_roles)
-
-    shown = [e for e in employees
-             if search in f"{employee_id(e['user_id'])} {e['name'] or ''} {e['phone'] or ''}".lower()
-             and role in ("All", e["role"])]
-
-    if not shown:
-        st.info("No employees found.")
+    if not employees:
+        st.info("No employees yet.")
         return
+    employees.sort(key=lambda e: e["is_active"] == 0)    # current employees first
 
-    shown.sort(key=lambda e: e["is_active"] == 0)    # current employees first
     def actions(i):
-        e = shown[i]
+        e = employees[i]
         change = ("Deactivate" if e["is_active"] != 0 else "Activate", lambda: status_popup(company_id, e))
         if e["is_active"] == 0:    # kept so a person who returns can be made active again
             return [change]
         return [("View", lambda: view_popup(company_id, e)), ("Edit", lambda: edit_popup(company_id, e)), change]
 
-    list_view([{"ID": employee_id(e["user_id"]), "Name": e["name"], "Phone": e["phone"] or "-",
-                "Designation": e["role"] or "-", "Status": "Inactive" if e["is_active"] == 0 else "Active"}
-               for e in shown], "employees", "employees", "Employees", actions=actions)
+    def department_filter(table):    # drawn inside the Filters drop down
+        choices = sorted(set(table["Department"]) - {"-"}, key=str.casefold)
+        chosen = st.selectbox("Department", ["All", *choices], key="employees_department")
+        return table if chosen == "All" else table[table["Department"] == chosen]
+
+    list_view([{"ID": employee_id(e["user_id"]), "Name": e["name"], "Designation": e["role"] or "-",
+                "Department": e["department"] or "-", "Phone": e["phone"] or "-",
+                "Status": "Inactive" if e["is_active"] == 0 else "Active"} for e in employees],
+              "employees", "employees", "Employees", actions=actions, pick=("Designation", "Designation"),
+              filters=department_filter, export=False)
 
 
 @st.dialog("Add New Employee", width="large")
@@ -239,7 +232,6 @@ def employee_form(company_id, e):
         new_login = not e.get("username")
         password = st.text_input("Temporary Password *" if new_login else "New Password (empty keeps the old one)",
                                  type="password", placeholder="At least 6 characters", key=f"pass_{key}")
-        st.caption("Ask the employee to change this password from Settings after the first login.")
     else:
         st.info("This employee cannot log in to the application.")
     st.divider()
@@ -429,11 +421,11 @@ def summary_cards(company_id):
 
 def employees_page(company_id):
     # imported here because hr_page's helpers also import from this package
-    from dashboard.pages.hr_page import attendance_tab, leave_tab
+    from dashboard.pages.hr_page import attendance_tab, history_tab, leave_tab
 
     if top_bar(company_id, "Employees", "➕ Add Employee"):
         add_popup(company_id)
-    view = section(["Overview", "Attendance", "Leave"], "employees")
+    view = section(["Overview", "Attendance", "Leave", "Attendance History"], "employees")
     if view == "Overview":      # the counts, with the directory under them
         kpi_cards(summary_cards(company_id))
         employees_page_content(company_id)
@@ -441,3 +433,5 @@ def employees_page(company_id):
         attendance_tab(company_id)
     if view == "Leave":
         leave_tab(company_id)
+    if view == "Attendance History":
+        history_tab(company_id)

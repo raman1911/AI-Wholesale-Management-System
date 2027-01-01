@@ -1,18 +1,35 @@
 """Attendance, leave and payroll. The owner manages them; employees see their own."""
+import re
 from datetime import date, datetime, timedelta, timezone
 
-import matplotlib.pyplot as plt
 import pandas as pd
-import seaborn as sns
 import streamlit as st
 
 from database import hr_db as hr
+from database import reports_db
 from database.users_db import get_company_details
 from utils.dashboard_charts import header, statement_pdf
 from utils.documents import download_row
 from utils.ui import list_view, modes
 
 IST = timezone(timedelta(hours=5, minutes=30))
+MARKS = ["Present", "Absent", "Half day", "Leave"]
+WIDTHS = [1.6, 1.4, 1.3, 3.6, 0.9, 0.9]
+
+
+def today_ist():
+    return datetime.now(IST).date()
+
+
+def clock(text):
+    """'9:30' -> '09:30', empty -> None. Raises ValueError for anything that is not a 24 hour time."""
+    text = text.strip()
+    if not text:
+        return None
+    found = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", text)
+    if not found:
+        raise ValueError(text)
+    return f"{int(found[1]):02d}:{found[2]}"
 
 
 def month_picker(label, key):
@@ -22,59 +39,124 @@ def month_picker(label, key):
     return st.selectbox(label, months, key=key)
 
 
-def attendance_summary(company_id, month_key, people):
-    start, end = hr.month_range(month_key)
-    rows = pd.DataFrame(hr.attendance(company_id, start, end),
-                        columns=["user_id", "work_date", "status", "check_in", "check_out", "note"])
-    names = {p["user_id"]: p["name"] for p in people}
-    rows = rows[rows.user_id.isin(names)]
-    if rows.empty:
-        st.info("No attendance is recorded for this month.")
-        return
-    counts = pd.crosstab(rows.user_id.map(names), rows.status).reindex(columns=hr.STATUSES, fill_value=0)
-    counts.index.name, counts.columns.name = "Employee", None
-    st.dataframe(counts)
-    download_row(counts.reset_index(), f"attendance_{month_key}", f"Attendance {month_key}", f"att_{month_key}")
-    figure, axis = plt.subplots(figsize=(8, max(2.5, 0.45 * len(counts) + 1)))
-    sns.heatmap(counts, annot=True, fmt="d", cmap="Purples", cbar=False, ax=axis)
-    axis.set(xlabel="", ylabel="")
-    st.pyplot(figure)
-    plt.close(figure)
-
-
 def attendance_tab(company_id):
-    people = hr.staff(company_id)
+    day = st.date_input("Date", today_ist(), max_value=today_ist(), key="att_day")
+    people = [p for p in hr.staff(company_id) if not p["joining_date"] or p["joining_date"] <= day]
+    if not people:
+        st.info("No employees had joined by this date.")
+        return
+    holiday = next((h["name"] for h in hr.holidays(company_id) if h["holiday_date"] == day), None)
+    if holiday or day.weekday() == 6:
+        st.caption(f"This date is a {'holiday: ' + holiday if holiday else 'Sunday'}.")
+    saved = {r["user_id"]: r for r in hr.attendance(company_id, day, day)}
+
+    entries = []
+    with st.form(f"attendance_{day}", border=False):
+        headings = ["Employee", "Designation", "Department", "Attendance", "Time in", "Time out"]
+        for column, label in zip(st.columns(WIDTHS), headings):
+            column.markdown(f"**{label}**")
+        for p in people:
+            old, key = saved.get(p["user_id"], {}), f"{day}_{p['user_id']}"
+            cells = st.columns(WIDTHS, vertical_alignment="center")
+            cells[0].text(p["name"])
+            cells[1].text(p["role"] or "-")
+            cells[2].text(p["department"] or "-")
+            status = cells[3].radio(f"Attendance of {p['name']}", MARKS, horizontal=True, key=f"mark_{key}",
+                                    index=MARKS.index(old["status"]) if old.get("status") in MARKS else None,
+                                    label_visibility="collapsed")
+            time_in = cells[4].text_input(f"Time in of {p['name']}", old.get("check_in") or "", max_chars=5,
+                                          placeholder="09:30", key=f"in_{key}", label_visibility="collapsed")
+            time_out = cells[5].text_input(f"Time out of {p['name']}", old.get("check_out") or "", max_chars=5,
+                                           placeholder="18:00", key=f"out_{key}", label_visibility="collapsed")
+            entries.append((p, status, time_in, time_out, old.get("note")))
+        submitted = st.form_submit_button("Save attendance", type="primary")
+    if not submitted:
+        return
+
+    rows, errors = [], []
+    for p, status, time_in, time_out, note in entries:
+        if not status:
+            if time_in.strip() or time_out.strip():
+                errors.append(f"{p['name']}: choose the attendance for the time entered.")
+            continue
+        if status in ("Absent", "Leave"):      # no working hours on these days
+            rows.append((p["user_id"], status, None, None, note))
+            continue
+        try:
+            start, end = clock(time_in), clock(time_out)
+        except ValueError:
+            errors.append(f"{p['name']}: enter time as HH:MM in 24 hour form, such as 09:30.")
+            continue
+        if start and end and end < start:
+            errors.append(f"{p['name']}: time out is before time in.")
+        rows.append((p["user_id"], status, start, end, note))
+    if errors:
+        for error in errors:
+            st.error(error)
+    elif not rows:
+        st.warning("Choose the attendance for at least one employee.")
+    else:
+        hr.save_attendance(company_id, day, rows)
+        st.success(f"Attendance saved for {len(rows)} employee(s) on {day:%d-%b-%Y}.")
+
+
+def history_tab(company_id):
+    people = {p["user_id"]: p for p in hr.staff(company_id, active_only=False)}
     if not people:
         st.info("Add employees first.")
         return
-    day = st.date_input("Attendance date", date.today(), max_value=date.today(), key="att_day")
-    saved = {r["user_id"]: r for r in hr.attendance(company_id, day, day)}
-    sheet = pd.DataFrame([{"Employee": p["name"], "Status": saved.get(p["user_id"], {}).get("status"),
-                           "In": saved.get(p["user_id"], {}).get("check_in") or "",
-                           "Out": saved.get(p["user_id"], {}).get("check_out") or "",
-                           "Note": saved.get(p["user_id"], {}).get("note") or ""} for p in people])
-    edited = st.data_editor(
-        sheet, hide_index=True, key=f"sheet_{day}", disabled=["Employee"],
-        column_config={"Status": st.column_config.SelectboxColumn(options=hr.STATUSES),
-                       "In": st.column_config.TextColumn(help="24 hour time, such as 09:30",
-                                                         validate=r"^([01]\d|2[0-3]):[0-5]\d$|^$"),
-                       "Out": st.column_config.TextColumn(validate=r"^([01]\d|2[0-3]):[0-5]\d$|^$"),
-                       "Note": st.column_config.TextColumn(max_chars=200)})
-    if st.button("Save attendance", type="primary"):
-        rows = [(p["user_id"], r.Status, r.In or None, r.Out or None, r.Note or None)
-                for p, r in zip(people, edited.itertuples(index=False)) if pd.notna(r.Status) and r.Status]
-        early = [p["name"] for p, r in zip(people, edited.itertuples(index=False))
-                 if r.In and r.Out and r.Out < r.In]
-        if early:
-            st.warning("Out time is before In time for: " + ", ".join(early))
-        elif not rows:
-            st.warning("Choose a status for at least one employee.")
-        else:
-            hr.save_attendance(company_id, day, rows)
-            st.success(f"Attendance saved for {len(rows)} employee(s).")
-    st.divider()
-    st.markdown("##### Monthly summary")
-    attendance_summary(company_id, month_picker("Month", "att_month"), hr.staff(company_id, False))
+    today = today_ist()
+    a, b, c = st.columns([3, 1.3, 1.3], vertical_alignment="bottom")
+    person = a.selectbox("Employee", list(people), key="history_person",
+                         format_func=lambda i: f"{people[i]['name']} (EMP{i:04d})")
+    start = b.date_input("From", today.replace(day=1), max_value=today, key="history_from")
+    end = c.date_input("To", today, max_value=today, key="history_to")
+    holiday_list(company_id)
+    if start > end:
+        st.warning("The 'From' date must be on or before the 'To' date.")
+        return
+    if (end - start).days > 366:
+        st.warning("Choose one year or less.")
+        return
+
+    joined = people[person]["joining_date"]
+    dates = hr.working_days(max(start, joined) if joined else start, end,
+                            {h["holiday_date"] for h in hr.holidays(company_id)})
+    saved = {r["work_date"]: r for r in hr.attendance(company_id, start, end, person)}
+    dates = [d for d in dates if saved.get(d, {}).get("status") != "Week off"]
+    if not dates:
+        st.info("No working days between these dates.")
+        return
+    rows = [{"Date": f"{d:%d-%b-%Y}", "Day": f"{d:%A}",
+             "Attendance": saved.get(d, {}).get("status") or "Not marked",
+             "Time in": saved.get(d, {}).get("check_in") or "-",
+             "Time out": saved.get(d, {}).get("check_out") or "-"} for d in reversed(dates)]
+    marks = [r["Attendance"] for r in rows]
+    st.caption(" · ".join([f"Working days: {len(rows)}"]
+                          + [f"{m}: {marks.count(m)}" for m in [*MARKS, "Not marked"]]))
+    list_view(rows, "history", "attendance", "Attendance", search=False, export=False)
+
+
+def holiday_list(company_id):
+    """Dates entered here are left out of the history. Sundays are always left out."""
+    with st.expander("Holidays"):
+        a, b, c = st.columns([1.3, 3, 1], vertical_alignment="bottom")
+        day = a.date_input("Holiday date", today_ist(), key="holiday_day")
+        name = b.text_input("Holiday name", max_chars=100, placeholder="e.g. Republic Day",
+                            key="holiday_name").strip()
+        if c.button("Add holiday", width="stretch"):
+            if not name:
+                st.warning("Enter the holiday name.")
+            elif hr.add_holiday(company_id, day, name):
+                st.rerun()
+            else:
+                st.warning("This date is already a holiday.")
+        for h in hr.holidays(company_id):
+            left, right = st.columns([5, 1], vertical_alignment="center")
+            left.text(f"{h['holiday_date']:%d-%b-%Y}  {h['name']}")
+            if right.button("Remove", key=f"holiday_{h['holiday_id']}", width="stretch"):
+                hr.remove_holiday(company_id, h["holiday_id"])
+                st.rerun()
 
 
 def leave_table(rows, key):
@@ -84,22 +166,24 @@ def leave_table(rows, key):
     if table.empty:
         st.info("No leave requests.")
         return
-    list_view(table, f"leave_{key}", "leave_requests", "Leave requests")
+    list_view(table, f"leave_{key}", "leave_requests", "Leave requests", export=False)
 
 
-def apply_form(company_id, user_id, key):
-    with st.form(f"apply_{key}", clear_on_submit=True):
+def apply_form(company_id, people, key):
+    """people is {user_id: name}: who this user may apply for. The owner decides on the request."""
+    with st.form(f"apply_{key}"):
+        person = st.selectbox("Employee", list(people), format_func=people.get, key=f"who_{key}")
         a, b, c = st.columns(3)
-        kind = a.selectbox("Leave type", list(hr.LEAVE_LIMITS))
-        start = b.date_input("From")
-        end = c.date_input("To")
-        reason = st.text_input("Reason *", max_chars=300).strip()
-        if st.form_submit_button("Apply"):
+        kind = a.selectbox("Leave type", list(hr.LEAVE_LIMITS), key=f"kind_{key}")
+        start = b.date_input("From", today_ist(), key=f"start_{key}")
+        end = c.date_input("To", today_ist(), key=f"end_{key}")
+        reason = st.text_area("Reason *", max_chars=300, key=f"why_{key}").strip()
+        if st.form_submit_button("Send for approval", type="primary"):
             if not reason:
                 st.warning("Enter the reason.")
                 return
-            saved, message = hr.apply_leave(company_id, user_id, kind, start, end, reason)
-            (st.success if saved else st.error)(message)
+            saved, message = hr.apply_leave(company_id, person, kind, start, end, reason)
+            (st.success if saved else st.error)("Leave request sent for approval." if saved else message)
 
 
 def balances(company_id, user_id):
@@ -114,26 +198,11 @@ def leave_tab(company_id):
     if not people:
         st.info("Add employees first.")
         return
-    waiting = [r for r in hr.leaves(company_id) if r["status"] == "Pending"]
-    st.markdown(f"##### Waiting for approval ({len(waiting)})")
-    for r in waiting:
-        with st.container(border=True):
-            st.write(f"**{r['name']}**: {r['leave_type']} leave, {r['from_date']} to {r['to_date']} "
-                     f"({r['days']} day(s)). {r['reason'] or ''}")
-            note = st.text_input("Note", max_chars=300, key=f"note_{r['leave_id']}")
-            yes, no = st.columns(2)
-            approve = yes.button("✅ Approve", key=f"yes_{r['leave_id']}")
-            if approve or no.button("❌ Reject", key=f"no_{r['leave_id']}"):
-                if hr.decide_leave(company_id, r["leave_id"], approve, note.strip() or None):
-                    st.rerun()
-                st.error("Could not save the decision.")
-    with st.expander("Add leave for an employee"):
-        person = st.selectbox("Employee", list(people), format_func=people.get, key="leave_person")
-        balances(company_id, person)
-        apply_form(company_id, person, "owner")
-    st.markdown("##### All requests")
-    status = st.selectbox("Status", ["All", "Pending", "Approved", "Rejected", "Withdrawn"], key="leave_status")
-    leave_table([r for r in hr.leaves(company_id) if status in ("All", r["status"])], "leave_all")
+    apply_form(company_id, people, "owner")
+
+
+def can_apply_for_others(role):
+    return bool(re.search(r"\b(manager|hr)\b", role or "", re.IGNORECASE))
 
 
 def payslip_pdf(company, slip):
@@ -206,6 +275,12 @@ def my_hr_page(company_id):
     header(company_id, "My Attendance & Leave", "Check in, apply for leave and download salary slips.")
     user = st.session_state["user"]
     me, now = user["user_id"], datetime.now(IST)
+    for news in hr.leave_news(company_id, me):
+        with st.container(border=True):
+            text, button = st.columns([5, 1], vertical_alignment="center")
+            text.text(("✅ " if news["status"] == "Approved" else "❌ ") + news["message"])
+            button.button("Mark as read", key=news["key"], on_click=reports_db.mark,
+                          args=(company_id, me, [news["key"]]), width="stretch")
     today = next(iter(hr.attendance(company_id, now.date(), now.date(), me)), None)
     a, b, c = st.columns([1, 1, 3])
     if a.button("🟢 Check in", disabled=bool(today)):
@@ -227,7 +302,11 @@ def my_hr_page(company_id):
             st.dataframe(rows.drop(columns="user_id"), hide_index=True)
     with leave:
         balances(company_id, me)
-        apply_form(company_id, me, "me")
+        people = {me: "Myself"}
+        if can_apply_for_others(user["role"]):      # for employees who cannot log in
+            people.update({p["user_id"]: p["name"] for p in hr.staff(company_id)
+                           if not p["username"] and p["user_id"] != me})
+        apply_form(company_id, people, "me")
         mine = hr.leaves(company_id, me)
         leave_table(mine, "my_leave")
         pending = {r["leave_id"]: f"{r['from_date']} to {r['to_date']}" for r in mine if r["status"] == "Pending"}

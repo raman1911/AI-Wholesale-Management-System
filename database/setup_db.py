@@ -180,6 +180,8 @@ TABLES = {
     "attendance": table("attendance_id", """company_id int NOT NULL; user_id int NOT NULL; work_date date NOT NULL;
         status varchar(12) NOT NULL; check_in varchar(5); check_out varchar(5); note varchar(200)""",
         "UNIQUE KEY one_day (company_id, user_id, work_date)"),
+    "holidays": table("holiday_id", """company_id int NOT NULL; holiday_date date NOT NULL;
+        name varchar(100) NOT NULL""", "UNIQUE KEY one_holiday (company_id, holiday_date)", mutable=False),
     "leave_requests": table("leave_id", """company_id int NOT NULL; user_id int NOT NULL;
         leave_type varchar(20) NOT NULL; from_date date NOT NULL; to_date date NOT NULL; days int NOT NULL;
         reason varchar(300); status varchar(12) NOT NULL DEFAULT 'Pending'; decision_note varchar(300)"""),

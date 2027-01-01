@@ -191,13 +191,15 @@ def _cell(value):
     return f"{value:,.2f}" if isinstance(value, float) else str(value)
 
 
-def list_view(table, key, name, title, actions=None, make_pdf=None, select=False, pick=None, bar=None, summary=None, search=True, filters_last=False, latest=None):
+def list_view(table, key, name, title, actions=None, make_pdf=None, select=False, pick=None, bar=None, summary=None, search=True, filters_last=False, latest=None, filters=None, export=True):
     """The list layout used everywhere: search and filters, one row per record, then the export buttons.
 
     table is a DataFrame or a list of dicts. actions(i) returns [(label, function), ...] for record i.
     pick=(column, label) adds a drop down beside the search box that shows one value of that column.
     bar=(widths, draw) puts more boxes in the search row: two or more before Filters and one after it.
     draw(columns, table) draws them and returns the matching rows. summary(table) is shown above the row.
+    filters(table) draws more boxes inside Filters and returns the matching rows.
+    export=False leaves out the export buttons.
     With select=True each row has a tick box and the ticked record numbers are returned.
     """
     from dashboard.pages.warehouse_page import export_row     # here to avoid a circular import
@@ -219,6 +221,8 @@ def list_view(table, key, name, title, actions=None, make_pdf=None, select=False
     with right.popover("Filters", width="stretch"):
         column = st.selectbox("Sort by", [AS_SHOWN, *table.columns], key=f"{key}_sort")
         order = st.selectbox("Order", ["Ascending", "Descending"], key=f"{key}_order", disabled=column == AS_SHOWN)
+        if filters:
+            table = filters(table)
     if bar:
         rest = [c for n, c in enumerate(columns) if c is not right and (n or not search)]
         table = bar[1](rest, table)
@@ -269,6 +273,8 @@ def list_view(table, key, name, title, actions=None, make_pdf=None, select=False
                 if slot.button(label, key=f"{key}_act_{i}_{n}"):
                     run()
 
+    if not export:
+        return ticked
     if make_pdf:     # pages with their own PDF design keep it
         download_row(table, name, title, key, make_pdf)
     else:
