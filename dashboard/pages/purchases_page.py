@@ -312,7 +312,7 @@ def order_tracking(company_id):
               "date": b["bill_date"], "bill": b["bill_number"], "opening": b}
              for b in get_bills(company_id) if (b["supplier_id"], b["bill_number"]) in opened]
 
-    view, shown = status_filter(rows, "orders")
+    view, shown = status_filter(rows, "orders", firms=False)
     if not shown:
         return
 
@@ -334,10 +334,11 @@ def order_tracking(company_id):
 
     list_view([{"Order No": r["no"], "Type": r["kind"], "Supplier": r["name"], "Date": str(r["date"]),
                 "Bill No": r["bill"] or "-", "Status": r["status"]} for r in shown],
-              f"orders_{view}", "order_slips", f"{view} order slips", actions=actions)
+              f"orders_{view}", "order_slips", f"{view} order slips", actions=actions,
+              pick=("Supplier", "Company name"))
 
 
-def status_filter(rows, key):
+def status_filter(rows, key, firms=True):
     """Waiting / Received / Cancelled and supplier filters. Returns (status, matching rows)."""
     counts = {k: sum(r["status"] == k for r in rows) for k in ("Waiting", "Received", "Cancelled")}
     view = st.radio("Status", list(counts), horizontal=True, format_func=lambda k: f"{k} ({counts[k]})",
@@ -346,6 +347,8 @@ def status_filter(rows, key):
     if not shown:
         st.info(f"Nothing is {view.lower()}.")
         return view, []
+    if not firms:     # the list has its own company box beside the search
+        return view, shown
     firm = st.selectbox("Company name", ["All"] + sorted({r["name"] for r in shown}), key=f"{key}_firm")
     return view, [r for r in shown if firm in ("All", r["name"])]
 
