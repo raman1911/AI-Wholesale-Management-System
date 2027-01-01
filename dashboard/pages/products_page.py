@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 from utils.helpers import RATES
-from utils.ui import can
+from utils.ui import instant, can
 import streamlit as st
 from dashboard.pages.warehouse_page import export_row
 from database.products_db import get_products, product_is_used
@@ -64,6 +64,7 @@ def catalogue(company_id, shown, free, found, can_edit, can_status):
         if can_edit and active and edit.button("Edit", key=f"edit_{key}"):
             st.session_state.pop(f"costs_{key}", None)
             st.session_state.pop(f"specs_{key}", None)
+            st.session_state.pop(f"form_data_{p['product_id']}", None)
             edit_popup(company_id, p)
         if can_status and change.button("Deactivate" if active else "Activate", key=f"status_{key}"):
             status_popup(company_id, p)
@@ -74,6 +75,7 @@ def code_of(p):
     return p.get("product_code") or f"PRD{p['product_id']:04d}"
 
 
+@instant
 def products_page_content(company_id):
     can_edit = can("Products", "Edit")
 
@@ -219,8 +221,19 @@ def product_form(company_id, p):
     key = p.get("product_id", "new")     # empty p means a new product
     old = lambda field: p.get(field) or ""
 
-    products = get_products(company_id)
-    suppliers = get_suppliers(company_id)
+    # The lists are read once when the form opens, so its buttons do not wait for the database.
+    # Saving reads them all again.
+    kept = st.session_state.setdefault(f"form_data_{key}", {})
+    if st.session_state.get(f"save_{key}"):
+        kept.clear()
+
+    def once_read(what, read):
+        if what not in kept:
+            kept[what] = read()
+        return kept[what]
+
+    products = once_read("products", lambda: get_products(company_id))
+    suppliers = once_read("suppliers", lambda: get_suppliers(company_id))
 
     def locked(field):
         """Added only once: a saved value cannot change, an empty one can be filled later."""
@@ -239,10 +252,10 @@ def product_form(company_id, p):
     if p:
         st.caption("Greyed out details are added only once. Empty ones can be filled now.")
     extra = {}      # saved by save_product_details
-    inv.import_from_products(company_id)
-    listed = [c for c in inv.get_categories(company_id) if c["is_active"]]
-    brands = [b["name"] for b in inv.get_brands(company_id) if b["is_active"]]
-    all_units = inv.get_units(company_id)
+    once_read("import", lambda: inv.import_from_products(company_id))
+    listed = [c for c in once_read("categories", lambda: inv.get_categories(company_id)) if c["is_active"]]
+    brands = [b["name"] for b in once_read("brands", lambda: inv.get_brands(company_id)) if b["is_active"]]
+    all_units = once_read("units", lambda: inv.get_units(company_id))
     units = [u["name"] for u in all_units if u["is_active"]]
     units += [n for n in PACKAGES if n.lower() not in {u["name"].lower() for u in all_units}]
     symbols = {u["name"]: u.get("symbol") or u["name"] for u in all_units}      # the list shows symbols
@@ -339,7 +352,7 @@ def product_form(company_id, p):
     firms = sorted(suppliers, key=lambda d: d["supplier_id"] not in selling_this)     # sellers of this product first
     off = {d["company_name"] for d in firms if d.get("is_active") == 0}
     saved_prices = {}
-    for h in company_prices(company_id, p["product_id"]) if p else []:
+    for h in once_read("prices", lambda: company_prices(company_id, p["product_id"])) if p else []:
         saved_prices.setdefault(h["company_name"], float(h["purchase_price"]))
     added = st.session_state.setdefault(f"costs_{key}", {})
     by_name = {d["company_name"]: d["supplier_id"] for d in firms}
@@ -383,7 +396,7 @@ def product_form(company_id, p):
     saved_product = next((x for x in products if x["product_id"] == p.get("product_id")), p)
     now_stock = saved_product.get("stock_quantity") or 0
     stock_locked = bool(p) and (saved_product.get("opening_stock") is not None or now_stock != 0
-                                or product_is_used(company_id, key))
+                                or once_read("used", lambda: product_is_used(company_id, key)))
     stock = c1.number_input("Stock Quantity" if stock_locked else "Opening Stock", min_value=0.0, step=1.0,
                             format="%g", value=float(max(0, now_stock)), key=f"stock_{key}", disabled=stock_locked)
     if stock_locked:
@@ -391,9 +404,9 @@ def product_form(company_id, p):
     minimum = c2.number_input("Minimum Stock Level", min_value=0.0, step=1.0, format="%g",
                               value=float(p.get("minimum_stock") or 0), key=f"min_{key}")
     extra["maximum_stock"] = number(c1, "Maximum Stock Level", "maximum_stock")
-    warehouses = inv.get_warehouses(company_id)
+    warehouses = once_read("warehouses", lambda: inv.get_warehouses(company_id))
     split = bool(p) and any(x["product_id"] == key and (not x["home"] or x["damaged"] or x["reserved"])
-                            for x in inv.stock_by_location(company_id))
+                            for x in once_read("stock_places", lambda: inv.stock_by_location(company_id)))
     names = [w["name"] for w in warehouses if w["is_active"]]
     now = p.get("warehouse")
     names += [now] if now and now not in names else []
@@ -402,7 +415,7 @@ def product_form(company_id, p):
     if split:
         c2.caption("Stock is split, reserved or damaged. Move it from the Warehouses page.")
     ids = [w["warehouse_id"] for w in warehouses if w["name"] == extra["warehouse"]]
-    places = [x for x in inv.get_locations(company_id) if x["warehouse_id"] in ids]
+    places = [x for x in once_read("locations", lambda: inv.get_locations(company_id)) if x["warehouse_id"] in ids]
     inactive = bool(p) and saved_product.get("is_active") == 0
     taken = used_racks(products, extra["warehouse"], p.get("product_id"))
     old_rack = p.get("rack") if extra["warehouse"] == p.get("warehouse") and not inactive else None
@@ -769,5 +782,6 @@ def products_page(company_id):
     label = "➕ Add product" if can("Products", "Add") else None
     if top_bar(company_id, "Products", label):
         st.session_state.pop("specs_new", None)
+        st.session_state.pop("form_data_new", None)
         add_popup(company_id)
     products_page_content(company_id)
