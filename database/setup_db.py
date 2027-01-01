@@ -74,6 +74,9 @@ TABLES = {
         symbol varchar(10); type_group varchar(30);
         factor decimal(14,4) NOT NULL DEFAULT 1;
         is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY packaging_type_name (company_id, name)"),
+    "measure_units": table("measure_unit_id", """company_id int NOT NULL; name varchar(20) NOT NULL;
+        symbol varchar(10); unit_type varchar(30);
+        is_active int NOT NULL DEFAULT 1""", "UNIQUE KEY measure_unit_name (company_id, name)"),
     "cancelled_bills": table("cancel_id", """company_id int NOT NULL; bill_number varchar(100) NOT NULL;
         customer_name varchar(100); total decimal(12,2); reason varchar(300); details longtext""", mutable=False),
     "warehouses": table("warehouse_id", """company_id int NOT NULL; name varchar(100) NOT NULL;

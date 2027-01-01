@@ -41,14 +41,24 @@ def get_packaging_types(company_id):
     return rows_of("packaging_types", company_id, "name")
 
 
+def get_measure_units(company_id):
+    return rows_of("measure_units", company_id, "name")
+
+
 def import_from_products(company_id):
-    """Adds the categories, brands and packaging types already typed on products to the master lists."""
-    products = _fetch_all("SELECT category, sub_category, brand, packaging_type FROM products WHERE company_id=%s",
+    """Adds the categories, brands, packaging types and units already typed on products to the master lists."""
+    products = _fetch_all("SELECT category, sub_category, brand, packaging_type, unit_measure FROM products WHERE company_id=%s",
                           (company_id,))
     have_c = {(c["parent"].lower(), c["name"].lower()) for c in get_categories(company_id)}
     have_b = {b["name"].lower() for b in get_brands(company_id)}
     have_p = {x["name"].lower() for x in get_packaging_types(company_id)}
+    have_u = {str(u.get(f) or "").lower() for u in get_measure_units(company_id) for f in ("name", "symbol")}
     for p in products:
+        measure = (p["unit_measure"] or "").strip()
+        if measure and measure.lower() not in have_u:
+            add_row("measure_units", {"company_id": company_id, "name": measure, "symbol": measure,
+                                      "unit_type": "Other", "is_active": 1})
+            have_u.add(measure.lower())
         main, sub = (p["category"] or "").strip(), (p["sub_category"] or "").strip()
         for parent, name in (("", main), (main, sub)):
             if name and (parent.lower(), name.lower()) not in have_c:
