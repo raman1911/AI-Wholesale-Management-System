@@ -414,6 +414,10 @@ def order_popup(company_id, order):
     lines += [(others[e]["product_id"], pack_label(others[e]), 0, 1) for e in extra]
 
     received, blank, untracked, unnumbered = [], False, [], []
+    # one batch number for the whole delivery; a later part delivery of the same order gets its own
+    auto = f"BATCH-{key:04d}-{date.today():%y%m%d}" + (f"-{float(sum(got.values())):g}" if any(got.values()) else "")
+    batch = st.text_input("Batch number (same for all items)", auto, max_chars=100,
+                          key=f"batch_{key}_{auto}").strip()
     st.caption(f"No. of items: {len(lines)}")
     for sr, (product_id, name, asked, start) in enumerate(lines, start=1):
         col1, col2, col3 = st.columns([3, 2, 2])
@@ -425,7 +429,6 @@ def order_popup(company_id, order):
         price = col3.number_input("Price per unit (₹)", min_value=0.0, value=agreed.get(product_id), format="%.2f",
                                   key=f"price_{key}_{product_id}")
         product = by_id.get(product_id, {})
-        batch = col2.text_input("Batch number", key=f"batch_{key}_{product_id}").strip()
         expiry = col3.date_input("Expiry date", None, key=f"expiry_{key}_{product_id}")
         serials = []
         if product.get("track_serial"):
