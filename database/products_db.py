@@ -47,13 +47,13 @@ def get_units(company_id):
 
 def import_from_products(company_id):
     """Adds the categories, brands and units already typed on products to the master lists."""
-    products = _fetch_all("SELECT category, sub_category, brand, unit, package_type FROM products WHERE company_id=%s", (company_id,))
+    products = _fetch_all("SELECT category, sub_category, brand, unit, unit_measure FROM products WHERE company_id=%s", (company_id,))
     have_c = {(c["parent"].lower(), c["name"].lower()) for c in get_categories(company_id)}
     have_b = {b["name"].lower() for b in get_brands(company_id)}
-    have_u = {u["name"].lower() for u in get_units(company_id)}
+    have_u = {str(u.get(f) or "").lower() for u in get_units(company_id) for f in ("name", "symbol")}
     have_p = {x["name"].lower() for x in get_packages(company_id)}
     for p in products:
-        pack = (p["package_type"] or "").strip()
+        pack, measure = (p["unit"] or "").strip(), (p["unit_measure"] or "").strip()
         if pack and pack.lower() not in have_p:
             add_row("package_types", {"company_id": company_id, "name": pack, "is_active": 1})
             have_p.add(pack.lower())
@@ -62,13 +62,14 @@ def import_from_products(company_id):
             if name and (parent.lower(), name.lower()) not in have_c:
                 add_row("categories", {"company_id": company_id, "parent": parent, "name": name, "is_active": 1})
                 have_c.add((parent.lower(), name.lower()))
-        brand, unit = (p["brand"] or "").strip(), (p["unit"] or "").strip()
+        brand = (p["brand"] or "").strip()
         if brand and brand.lower() not in have_b:
             add_row("brands", {"company_id": company_id, "name": brand, "is_active": 1})
             have_b.add(brand.lower())
-        if unit and unit.lower() not in have_u:
-            add_row("units", {"company_id": company_id, "name": unit, "base_unit": "", "factor": 1, "is_active": 1})
-            have_u.add(unit.lower())
+        if measure and measure.lower() not in have_u:
+            add_row("units", {"company_id": company_id, "name": measure, "symbol": measure, "unit_type": "Other",
+                              "is_active": 1})
+            have_u.add(measure.lower())
 
 
 def rename_category(company_id, row, name, description, active):

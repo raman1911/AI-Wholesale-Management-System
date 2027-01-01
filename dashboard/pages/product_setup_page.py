@@ -1,7 +1,7 @@
-"""Product setup: categories with subcategories, brands and units, and what they are linked to."""
+"""Product setup: categories with subcategories, brands, units and packaging types, and what they are linked to."""
 import streamlit as st
 
-from utils.rules import label
+from utils.rules import label, measure_units
 from database import products_db as inv
 from database.purchases_db import get_suppliers
 from dashboard.pages.warehouse_page import export_row
@@ -43,10 +43,10 @@ def pick_name(column, label, choices, key):
     return (value or "").strip()
 
 
-def product_rows(products, symbols):
+def product_rows(products):
     return [{"Product": label(p), "Category": p.get("category") or "-",
              "Subcategory": p.get("sub_category") or "-", "Brand": p.get("brand") or "-",
-             "Unit": symbols.get(p.get("unit"), p.get("unit")) or "-"} for p in products]
+             "Packaging": p.get("unit") or "-", "Unit": p.get("unit_measure") or "-"} for p in products]
 
 
 def table_or_note(rows, note):
@@ -58,7 +58,7 @@ def table_or_note(rows, note):
 
 @st.dialog("Details", width="large")
 def view_popup(details, suppliers, products):
-    """suppliers is None for units, which are linked to products only."""
+    """suppliers is None for units and packaging types, which are linked to products only."""
     for label, value in details.items():
         st.write(f"**{label}:** {value}")
     if suppliers is not None:
@@ -204,7 +204,19 @@ def unit_form(company_id):
             st.error("Could not save. This unit may already exist.")
 
 
-# ---------- the list used by all three tabs ----------
+@st.dialog("Add packaging type")
+def package_form(company_id):
+    name = st.text_input("Packaging type name *", max_chars=20, placeholder="Packet", key="package_new").strip()
+    if st.button("Save packaging type", type="primary"):
+        if not name:
+            st.warning("Enter the packaging type name.")
+        elif inv.add_row("package_types", {"company_id": company_id, "name": name, "is_active": 1}):
+            done("Packaging type saved.")
+        else:
+            st.error("Could not save. This packaging type may already exist.")
+
+
+# ---------- the list used by all four tabs ----------
 def record_list(company_id, label, records, table, key, can_edit, on_add, on_edit=None):
     """records is a list of (row, shown columns, linked suppliers, linked products)."""
     head, button = st.columns([4, 1], vertical_alignment="bottom")
@@ -259,25 +271,25 @@ def product_setup_page(company_id):
             c["code"] = next_code(categories)
             inv.update_row("categories", "category_id", company_id, c["category_id"], {"code": c["code"]})
     mains = [c for c in categories if not c["parent"]]
-    brands, units = inv.get_brands(company_id), inv.get_units(company_id)
+    brands, packages = inv.get_brands(company_id), inv.get_packages(company_id)
+    units = measure_units(inv.get_units(company_id), packages)
     suppliers = get_suppliers(company_id)
     products = sorted(inv.get_products(company_id), key=lambda p: p["product_id"], reverse=True)
-    symbols = {u["name"]: u.get("symbol") or u["name"] for u in units}
 
     def linked(column, name, supplier_field=None):
         same = name.lower()
         sellers = None if not supplier_field else [d for d in suppliers if same in names_in(d.get(supplier_field))]
         return sellers, [p for p in products if (p.get(column) or "").lower() == same]
 
-    view = section(["Overview", "Category", "Brand", "Unit"], "setup")
+    view = section(["Overview", "Category", "Brand", "Unit", "Packaging Type"], "setup")
     if view == "Overview":
         st.subheader("Overview", anchor=False)
         kpi_cards([("Categories", len(mains)), ("Subcategories", len(categories) - len(mains)),
-                   ("Brands", len(brands)), ("Units", len(units))])
+                   ("Brands", len(brands)), ("Units", len(units)), ("Packaging types", len(packages))])
         head, choice = st.columns([4, 1], vertical_alignment="bottom")
         head.subheader("Linked products", anchor=False)
         count = choice.selectbox("Show", [5, 10, 25, "All"], key="recent_count")
-        table_or_note(product_rows(products if count == "All" else products[:count], symbols),
+        table_or_note(product_rows(products if count == "All" else products[:count]),
                       "No products added yet.")
     elif view == "Category":
         records = []
@@ -286,7 +298,7 @@ def product_setup_page(company_id):
             subs = ", ".join(x["name"] for x in categories if x["parent"] == c["name"])
             records.append((c, {"Code": c["code"], "Category": c["name"], "Subcategories": subs or "-",
                                 "Suppliers": len(sellers), "Products": len(items), "Status": status(c)},
-                            sellers, product_rows(items, symbols)))
+                            sellers, product_rows(items)))
         record_list(company_id, "Category", records, "categories", "category_id", can_edit,
                     lambda: open_category(company_id, None, categories),
                     lambda row: open_category(company_id, row, categories))
@@ -295,13 +307,22 @@ def product_setup_page(company_id):
         for b in brands:
             sellers, items = linked("brand", b["name"], "brand_name")
             records.append((b, {"Brand": b["name"], "Suppliers": len(sellers), "Products": len(items),
-                                "Status": status(b)}, sellers, product_rows(items, symbols)))
+                                "Status": status(b)}, sellers, product_rows(items)))
         record_list(company_id, "Brand", records, "brands", "brand_id", can_edit, lambda: brand_form(company_id))
-    else:
+    elif view == "Unit":
         records = []
         for u in units:
-            _, items = linked("unit", u["name"])
+            names = {str(u.get(f) or "").lower() for f in ("name", "symbol")} - {""}
+            items = [p for p in products if (p.get("unit_measure") or "").lower() in names]
             records.append((u, {"Unit": u["name"], "Symbol": u.get("symbol") or "-",
                                 "Type": u.get("unit_type") or "-", "Products": len(items), "Status": status(u)},
-                            None, product_rows(items, symbols)))
+                            None, product_rows(items)))
         record_list(company_id, "Unit", records, "units", "unit_id", can_edit, lambda: unit_form(company_id))
+    else:
+        records = []
+        for x in packages:
+            _, items = linked("unit", x["name"])      # products keep the packaging type in "unit"
+            records.append((x, {"Packaging type": x["name"], "Products": len(items), "Status": status(x)},
+                            None, product_rows(items)))
+        record_list(company_id, "Packaging type", records, "package_types", "package_id", can_edit,
+                    lambda: package_form(company_id))
