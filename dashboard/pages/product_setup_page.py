@@ -219,6 +219,26 @@ def unit_form(company_id):
             st.error("Could not save. This unit may already exist.")
 
 
+# ---------- every list: sort by, order and the last 10 entries ----------
+def sort_boxes(columns, key):
+    """The two boxes inside Filters. Newest first unless changed."""
+    return (st.selectbox("Sort by", columns, key=f"sort_{key}"),
+            st.selectbox("Order", ["Descending", "Ascending"], key=f"order_{key}"))
+
+
+def arrange(items, column, order, filtered, row_of=lambda item: item):
+    """Returns (all in the chosen order, the ones to show on screen)."""
+    def value(item):
+        x = row_of(item)[column]
+        return (0, x, "") if isinstance(x, (int, float)) else (1, 0, str(x).casefold())
+
+    items = sorted(items, key=value, reverse=order == "Descending")
+    if not filtered and column == "No" and order == "Descending" and len(items) > 10:
+        st.caption("Showing the last 10 entries. Search or filter to see older ones.")
+        return items, items[:10]
+    return items, items
+
+
 # ---------- the list used by all four tabs ----------
 def record_list(company_id, label, records, table, key, can_edit, on_add, on_edit=None):
     """records is a list of (row, shown columns, linked suppliers, linked products)."""
@@ -226,21 +246,25 @@ def record_list(company_id, label, records, table, key, can_edit, on_add, on_edi
     head.subheader(label, anchor=False)
     if can_edit and button.button(f"➕ Add {label.lower()}", type="primary", key=f"add_{table}", width="stretch"):
         on_add()
+    # No follows the order in which entries were added
+    ordered = sorted(records, key=lambda r: r[0][key])
+    records = [(row, {"No": n, **shown}, suppliers, products)
+               for n, (row, shown, suppliers, products) in enumerate(ordered, 1)]
+    columns = list(records[0][1]) if records else ["No"]
     left, right = st.columns([4, 1], vertical_alignment="bottom")
     term = left.text_input("🔍 Search", key=f"find_{table}").strip().casefold()
     with right.popover("Filters", width="stretch"):
         wanted = st.selectbox("Status", ["All", "Active", "Inactive"], key=f"status_{table}")
-        order = st.selectbox("Order", ["Ascending", "Descending"], key=f"order_{table}")
+        column, order = sort_boxes(columns, table)
     found = [r for r in records if wanted in ("All", r[1]["Status"])
-             and term in " ".join(map(str, r[1].values())).casefold()]
+             and term in " ".join(str(v) for k, v in r[1].items() if k != "No").casefold()]
     if not found:
         st.info("Nothing matches your search." if records else f"No {label.lower()} added yet.")
         return
-    found.sort(key=lambda r: r[1][label].casefold(), reverse=order == "Descending")
+    every, found = arrange(found, column, order, term or wanted != "All", row_of=lambda r: r[1])
 
-    titles = list(found[0][1])
-    widths = [1.4] * len(titles) + [3.4]
-    for cell, title in zip(st.columns(widths), [*titles, "Action"]):
+    widths = [0.6] + [1.4] * (len(columns) - 1) + [3.4]
+    for cell, title in zip(st.columns(widths), [*columns, "Action"]):
         cell.markdown(f"**{title}**")
     for row, shown, suppliers, products in found:
         number = row[key]
@@ -249,7 +273,7 @@ def record_list(company_id, label, records, table, key, can_edit, on_add, on_edi
             cell.write(str(value))
         view, edit, change = cells[-1].columns([1, 1, 1.6])
         if view.button("View", key=f"view_{table}_{number}"):
-            view_popup(shown, suppliers, products)
+            view_popup({k: v for k, v in shown.items() if k != "No"}, suppliers, products)
         if can_edit and on_edit and edit.button("Edit", key=f"edit_{table}_{number}"):
             on_edit(row)
         if can_edit and change.button("Deactivate" if row["is_active"] else "Activate",
@@ -257,7 +281,7 @@ def record_list(company_id, label, records, table, key, can_edit, on_add, on_edi
             if inv.update_row(table, key, company_id, number, {"is_active": int(not row["is_active"])}):
                 done("Status changed.")
             st.error("Could not change the status. Please try again.")
-    export_row([r[1] for r in found], table, label)
+    export_row([r[1] for r in every], table, label)
 
 
 @st.dialog("Product details", width="large")
@@ -275,14 +299,13 @@ def product_list(products, symbols):
     with right.popover("Filters", width="stretch"):
         category = st.selectbox("Category", ["All"] + sorted({r["Category"] for r in rows}), key="linked_category")
         brand = st.selectbox("Brand", ["All"] + sorted({r["Brand"] for r in rows}), key="linked_brand")
+        column, order = sort_boxes(list(rows[0]) if rows else ["No"], "linked")
     found = [r for r in rows if category in ("All", r["Category"]) and brand in ("All", r["Brand"])
              and term in " ".join(str(r[c]) for c in ("Product", "Category", "Subcategory", "Brand")).casefold()]
     if not found:
         st.info("Nothing matches your search." if rows else "No products added yet.")
         return
-    if not term and category == "All" and brand == "All" and len(found) > 10:
-        found = found[:10]
-        st.caption("Showing the last 10 entries. Search or filter to see older ones.")
+    every, found = arrange(found, column, order, term or category != "All" or brand != "All")
     widths = [0.6, 2, 1.3, 1.3, 1.1, 1.3, 0.8, 1]
     for cell, title in zip(st.columns(widths), [*found[0], "Action"]):
         cell.markdown(f"**{title}**")
@@ -292,7 +315,7 @@ def product_list(products, symbols):
             cell.write(str(value))
         if cells[-1].button("View", key=f"linked_{row['No']}"):
             product_popup(row)
-    export_row(found, "linked_products", "Linked products")
+    export_row(every, "linked_products", "Linked products")
 
 
 def product_setup_page(company_id):
