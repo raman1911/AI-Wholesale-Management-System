@@ -19,14 +19,9 @@ from utils.dashboard_charts import kpi_cards, top_bar
 from database.products_db import stock_counts
 from database.core_db import DatabaseError
 from utils.helpers import quantity
-from utils.dashboard_charts import FILES, attachments
 from database import products_db as inv
 from utils.ui import setup_alert
 from utils.ui import AMBER, GREEN, RED, bar, card, top
-from reportlab.graphics.barcode import createBarcodeDrawing
-from reportlab.graphics import renderPDF
-from reportlab.pdfgen import canvas
-from io import BytesIO
 
 PACKAGES = ["Packet", "Bag", "Box", "Bottle", "Carton", "Tin", "Loose"]
 UNITS = ["kg", "g", "l", "ml", "pcs", "dozen"]      # the usual measures; new ones can be typed
@@ -540,27 +535,15 @@ def log_edit(company_id, before, values, extra, changed, saved_prices):
 @st.dialog("Product Details", width="large")
 def view_popup(p, can_edit, found):
     company_id = p["company_id"]
-    tabs = st.tabs(["Details", "Files", "Stock", "Batches & Serials", "Prices", "Barcode"])
+    tabs = st.tabs(["Details", "Stock", "Batches & Serials", "Prices"])
     with tabs[0]:
         details(p, can_edit, found)
     with tabs[1]:
-        files_tab(company_id, p, can_edit)
-    with tabs[2]:
         stock_tab(company_id, p, can_edit)
-    with tabs[3]:
+    with tabs[2]:
         tracking_tab(company_id, p, can_edit)
-    with tabs[4]:
+    with tabs[3]:
         prices_tab(company_id, p, can_edit)
-    with tabs[5]:
-        barcode_tab(company_id, p, can_edit)
-
-
-def files_tab(company_id, p, can_edit):
-    folder = FILES / str(company_id) / "product" / str(p["product_id"])
-    for path in sorted(folder.glob("*")):
-        if path.suffix.lower() in (".png", ".jpg", ".jpeg"):
-            st.image(str(path), width=220, caption=path.name)
-    attachments(company_id, "product", p["product_id"], can_edit)
 
 
 def stock_tab(company_id, p, can_edit):
@@ -681,38 +664,6 @@ def prices_tab(company_id, p, can_edit):
                 done("Customer price removed.")
     st.markdown("##### Price history")
     price_history(company_id, p, can_edit)
-
-
-def barcode_pdf(code, name, price):
-    buffer = BytesIO()
-    page = canvas.Canvas(buffer, pagesize=(220, 110))
-    page.setFont("Helvetica", 9)
-    page.drawString(10, 95, name[:40])
-    bars = createBarcodeDrawing("Code128", value=code, barHeight=45, barWidth=1.1, humanReadable=True)
-    scale = min(1, 200 / bars.width)
-    page.saveState()
-    page.translate(10, 25)
-    page.scale(scale, 1)
-    renderPDF.draw(bars, page, 0, 0)
-    page.restoreState()
-    page.drawString(10, 8, f"Price: Rs. {float(price or 0):,.2f}")
-    page.save()
-    return buffer.getvalue()
-
-
-def barcode_tab(company_id, p, can_edit):
-    code = p.get("barcode")
-    if not code:
-        st.info("No barcode yet. Edit the product to scan one in, or create one here.")
-        if can_edit and st.button("Create barcode", key=f"mk_{p['product_id']}"):
-            inv.update_row("products", "product_id", company_id, p["product_id"],
-                           {"barcode": f"SWM{company_id}P{p['product_id']:06d}"})
-            done("Barcode created.")
-        return
-    st.write(f"**Barcode:** {code}")
-    if code.isascii():
-        st.download_button("⬇️ Download barcode label", barcode_pdf(code, label(p), p["selling_price"]),
-                           f"barcode_{p['product_id']}.pdf", "application/pdf", on_click="ignore")
 
 
 def details(p, can_edit, found):
