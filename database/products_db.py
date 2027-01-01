@@ -3,10 +3,6 @@ from datetime import date
 from utils.helpers import money, quantity, quantity as qty, show_quantity
 from database.core_db import DatabaseError, _execute_commit, _fetch_all, _fetch_one, actor, transaction
 
-
-# ========== inventory_db ==========
-# Categories, brands, units, warehouses, stock changes, batches, serials and customer prices.
-
 UNASSIGNED = "Not assigned"
 
 

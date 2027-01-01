@@ -38,3 +38,20 @@ def connect_db():
     except (mysql.connector.Error, ValueError) as error:
         print(f"Database Connection Error: {error}")
         return None
+
+
+def open_connection():
+    """A direct connection for core_db, which keeps and reuses it itself.
+    Unlike a pooled one, giving it back needs no extra trips to the server.
+    autocommit lets a single read finish without a separate COMMIT."""
+    if any(os.getenv(name) is None for name in REQUIRED_SETTINGS):
+        print("Database Config Error: database settings are missing in .env")
+        return None
+    try:
+        return mysql.connector.connect(
+            host=os.getenv("DB_HOST"), user=os.getenv("DB_USER"), password=os.getenv("DB_PASSWORD"),
+            database=os.getenv("DB_NAME"), port=int(os.getenv("DB_PORT", "3306")),
+            connect_timeout=5, use_pure=True, autocommit=True)
+    except (mysql.connector.Error, ValueError) as error:
+        print(f"Database Connection Error: {error}")
+        return None

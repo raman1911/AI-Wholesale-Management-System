@@ -1,11 +1,11 @@
 """core_db: shared query and transaction helpers."""
 import logging
 import queue
+import time
 import mysql.connector
-from mysql.connector.pooling import PooledMySQLConnection
 from contextlib import contextmanager
 from decimal import Decimal
-from database.connection_db import connect_db
+from database.connection_db import connect_db, open_connection
 
 
 # ========== utils_db ==========
@@ -57,16 +57,17 @@ def plain(row):
 
 
 # Opening a connection is slow, so a few finished ones are kept for the next query.
-_idle = queue.LifoQueue(maxsize=4)
+_idle = queue.LifoQueue(maxsize=8)
 
 
 def _take():
     while True:
         try:
-            conn = _idle.get_nowait()
+            conn, used = _idle.get_nowait()
         except queue.Empty:
-            return connect_db()
-        if conn.is_connected():
+            return open_connection()
+        # only a connection that has waited a while is checked, as the check is a trip to the server
+        if time.monotonic() - used < 60 or conn.is_connected():
             return conn
         _close(conn)
 
@@ -79,10 +80,9 @@ def _close(conn):
 
 
 def _give_back(conn, clean):
-    # a connection from a pool goes back to its own pool
-    if clean and not isinstance(conn, PooledMySQLConnection):
+    if clean:
         try:
-            _idle.put_nowait(conn)
+            _idle.put_nowait((conn, time.monotonic()))
             return
         except queue.Full:
             pass
@@ -90,16 +90,19 @@ def _give_back(conn, clean):
 
 
 @contextmanager
-def transaction(dictionary=False):
-    """All statements are saved together, or none of them."""
+def transaction(dictionary=False, write=True):
+    """All statements are saved together, or none of them. write=False is for a single read."""
     conn = _take()
     if conn is None:
         raise DatabaseError("Cannot connect to the database.")
     cursor, clean = None, False
     try:
         cursor = conn.cursor(dictionary=dictionary, buffered=True)
+        if write:
+            conn.start_transaction()
         yield cursor
-        conn.commit()
+        if write:
+            conn.commit()
         clean = True
     except mysql.connector.Error as error:
         clean = _rollback(conn)
@@ -122,7 +125,7 @@ def _rollback(conn):
 
 
 def _fetch_all(query, params=()):
-    with transaction(dictionary=True) as cursor:
+    with transaction(dictionary=True, write=False) as cursor:
         cursor.execute(query, params or ())
         return [plain(row) for row in cursor.fetchall()]
 
