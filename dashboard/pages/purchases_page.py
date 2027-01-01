@@ -13,9 +13,7 @@ from database.purchases_db import (
     create_order,
     get_orders,
     get_order_items,
-    cancel_order,
-    is_approved,
-    approve_order)
+    cancel_order)
 from database.purchases_db import get_bills, get_bill_items, get_payments, get_return_lines
 from services.purchase_service import save_bill, add_payments
 from utils.helpers import show_quantity
@@ -466,14 +464,7 @@ def order_popup(company_id, order):
     parts, paid = bill_payment(st, f"recv_{key}")
     st.write(f"Left to pay: ₹{max(total - paid, 0):,.2f}")
 
-    approved = is_approved(company_id, key)
-    if not approved:
-        st.warning("This order needs the owner's approval before goods can be received.")
-        if st.session_state["user"]["role"] == "Admin" and st.button("Approve order", key=f"approve_{key}"):
-            approved = bool(approve_order(company_id, key))
-            if approved:
-                st.success("Order approved.")
-    if st.button("Save Purchase", type="primary", key=f"save_{key}", disabled=not approved):
+    if st.button("Save Purchase", type="primary", key=f"save_{key}"):
         if untracked:
             st.warning("Enter the batch number or expiry date for: " + ", ".join(untracked))
         elif unnumbered:
