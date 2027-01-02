@@ -31,7 +31,7 @@ def snapshot(name):
 def shop(tag):
     """A company with a product, a sale, Hindi text and a binary photo."""
     from database.core_db import _fetch_one
-    from database.products_db import add_product
+    from database.products_db import save_product
     from database.users_db import register_company
     from services.sales_service import complete_sale
 
@@ -39,7 +39,7 @@ def shop(tag):
                                       "City", "Punjab", "143001", f"owner_{tag}", "Test@12345")
     assert saved, message
     company = _fetch_one("SELECT company_id FROM users WHERE username=%s", (f"owner_{tag}",))["company_id"]
-    product = add_product(company, "चाय Tea", "Grocery", "Brand", "kg", 80.25, 100.5, 10, 2, "")
+    product = save_product(company, None, {"product_name": "चाय Tea", "purchase_price": 80.25, "selling_price": 100.5, "stock_quantity": 10, "minimum_stock": 2}, [], date.today())
     item = {"product_id": product, "product_name": "Tea", "quantity": 2.5, "selling_price": 100.5}
     result = complete_sale(company, "Asha", "9111111111", date.today(), [item],
                            {"customer_type": "Shopkeeper", "shop_name": "S", "address": "R", "gstin": ""},

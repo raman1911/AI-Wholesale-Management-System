@@ -37,6 +37,9 @@ def make_database(monkeypatch):
         return name
 
     monkeypatch.setattr(connection_db, "_pool", None)
+    from database import core_db
+    while not core_db._idle.empty():
+        core_db._idle.get_nowait().close()
     yield make
     for name in made:
         cursor.execute(f"DROP DATABASE `{name}`")

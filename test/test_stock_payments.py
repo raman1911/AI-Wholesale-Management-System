@@ -10,7 +10,7 @@ DETAILS = {"customer_type": "Shopkeeper", "shop_name": "Shop", "address": "Road"
 def test_stock_payments_edit_and_cancel(database):
     from database.core_db import _fetch_one
     from database.migrations import migrate
-    from database.products_db import add_product, update_product
+    from database.products_db import save_product
     from database.users_db import register_company
     from services.bill_service import cancel_bill, refund
     from services.sales_service import add_payments, complete_sale
@@ -20,7 +20,7 @@ def test_stock_payments_edit_and_cancel(database):
                                       "City", "Punjab", "143001", "test_owner", "Test@12345")
     assert saved, message
     company = _fetch_one("SELECT company_id FROM users WHERE username=%s", ("test_owner",))["company_id"]
-    product = add_product(company, "Tea", "Grocery", "Brand", "pcs", 80, 100, 10, 2, "")
+    product = save_product(company, None, {"product_name": "Tea", "purchase_price": 80, "selling_price": 100, "stock_quantity": 10, "minimum_stock": 2}, [], date.today())
     assert product
 
     def one(column, table, bill=None):
@@ -52,7 +52,7 @@ def test_stock_payments_edit_and_cancel(database):
 
     # The cost is the one at the time of sale, even after the price changes and the bill is edited
     assert one("cost_price", "sales", bill) == 80
-    assert update_product(product, company, "Tea", "Grocery", "Brand", "pcs", 95, 100, 6, 2, "")
+    assert save_product(company, product, {"purchase_price": 95}, [], date.today())
     edit = sell(4, edit_bill=bill, reason="Test")
     assert edit["status"] == "SUCCESS", edit
     assert one("cost_price", "sales", bill) == 80 and one("stock_quantity", "products") == 6
